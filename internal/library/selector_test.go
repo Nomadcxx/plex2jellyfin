@@ -701,3 +701,11 @@ func TestPreviewPlacementReportsPolicyChoice(t *testing.T) {
 		t.Fatalf("got %+v %v", got, err)
 	}
 }
+
+func TestPreviewPlacementSingleLibraryUsesStat(t *testing.T) {
+	sel := NewSelectorWithConfig(SelectorConfig{Libraries: []string{"/not/mounted"}, Stat: fakeStat(map[string]Drive{"/not/mounted": drive(1000, 500)})})
+	got, err := sel.PreviewPlacement(5 * GiB)
+	if err != nil || got.Library != "/not/mounted" || got.Available != 500*GiB {
+		t.Fatalf("got %+v %v", got, err)
+	}
+}

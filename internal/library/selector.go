@@ -216,7 +216,16 @@ func (s *Selector) PreviewPlacement(size int64) (*SelectionResult, error) {
 		return nil, fmt.Errorf("no libraries configured")
 	}
 	if len(s.libraries) == 1 {
-		return s.selectSingleLibrary(s.libraries[0], size)
+		// Mirrors selectSingleLibrary: one root takes everything that fits.
+		lib := s.libraries[0]
+		d, err := s.stat(lib)
+		if err != nil {
+			return nil, err
+		}
+		if d.Free < size {
+			return nil, &InsufficientSpaceError{Path: lib, RequiredBytes: size, Available: d.Free}
+		}
+		return &SelectionResult{Library: lib, Reason: "Only library available", Available: d.Free}, nil
 	}
 	c, reason, err := choose(s.placement.Get(), s.libraries, s.stat, size)
 	if err != nil {
