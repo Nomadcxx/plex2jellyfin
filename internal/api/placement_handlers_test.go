@@ -116,3 +116,12 @@ func TestGetPlacementDrivesNoEligibleSetsError(t *testing.T) {
 		t.Fatalf("show = %+v %q", resp.Next.Show, resp.Next.ShowError)
 	}
 }
+
+func TestGetPlacementDrivesNoLibrariesReturnsEmptyList(t *testing.T) {
+	h := &PlacementHandlers{Cfg: placementConfig(nil, nil), stat: placementStat(nil)}
+	rec := httptest.NewRecorder()
+	h.GetDrives(rec, httptest.NewRequest(http.MethodGet, "/api/v1/placement/drives", nil))
+	if !strings.Contains(rec.Body.String(), `"drives":[]`) {
+		t.Fatalf("drives must be an empty list, not null: %s", rec.Body.String())
+	}
+}

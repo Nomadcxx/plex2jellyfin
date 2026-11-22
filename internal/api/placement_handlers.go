@@ -90,7 +90,7 @@ func (h *PlacementHandlers) GetDrives(w http.ResponseWriter, r *http.Request) {
 // groupDrives stats every library root and merges roots that share a
 // filesystem. A root that can't be read gets its own unavailable entry.
 func groupDrives(movies, tv []string, stat library.DriveStatFunc, p library.Placement) []placementDrive {
-	var drives []placementDrive
+	drives := []placementDrive{}
 	byDevice := map[uint64]int{}
 	add := func(path, kind string) {
 		root := placementRoot{Path: path, Kind: kind}
