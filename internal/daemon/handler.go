@@ -33,6 +33,7 @@ type MediaHandler struct {
 	tvOrganizer      *organizer.Organizer // NEW: TV-specific organizer
 	movieOrganizer   *organizer.Organizer // NEW: Movie-specific organizer
 	movieSelector    *library.Selector
+	placement        *library.PlacementSource
 	notifyManager    *notify.Manager
 	tvLibraries      []string
 	movieLibs        []string
@@ -234,6 +235,9 @@ type MediaHandlerConfig struct {
 	PathIndexer organizer.PathIndexer
 	// SyncService queues dirty movie/series path syncs to *arr managers.
 	SyncService *syncsvc.SyncService
+	// Placement holds the drive placement settings shared by every selector.
+	// nil means the defaults.
+	Placement *library.PlacementSource
 }
 
 func NewMediaHandler(cfg MediaHandlerConfig) (*MediaHandler, error) {
@@ -340,6 +344,7 @@ func NewMediaHandler(cfg MediaHandlerConfig) (*MediaHandler, error) {
 		organizer.WithPlaybackLockManager(cfg.PlaybackLocks),
 		organizer.WithDeferredQueue(cfg.DeferredQueue),
 		organizer.WithTransferModeResolver(sourcePolicy.Resolve),
+		organizer.WithPlacement(cfg.Placement),
 	}
 	if cfg.SonarrClient != nil {
 		tvOrgOpts = append(tvOrgOpts, organizer.WithSonarrClient(cfg.SonarrClient))
@@ -370,6 +375,7 @@ func NewMediaHandler(cfg MediaHandlerConfig) (*MediaHandler, error) {
 		organizer.WithTimeout(cfg.Timeout),
 		organizer.WithTransferer(movieTransferer),
 		organizer.WithDatabase(cfg.Database),
+		organizer.WithPlacement(cfg.Placement),
 		organizer.WithPlaybackLockManager(cfg.PlaybackLocks),
 		organizer.WithDeferredQueue(cfg.DeferredQueue),
 		organizer.WithTransferModeResolver(sourcePolicy.Resolve),
@@ -397,7 +403,8 @@ func NewMediaHandler(cfg MediaHandlerConfig) (*MediaHandler, error) {
 	handler := &MediaHandler{
 		tvOrganizer:       tvOrganizer,
 		movieOrganizer:    movieOrganizer,
-		movieSelector:     library.NewSelectorWithConfig(library.SelectorConfig{Libraries: cfg.MovieLibs, DB: cfg.Database}),
+		movieSelector:     library.NewSelectorWithConfig(library.SelectorConfig{Libraries: cfg.MovieLibs, DB: cfg.Database, Placement: cfg.Placement}),
+		placement:         cfg.Placement,
 		notifyManager:     cfg.NotifyManager,
 		tvLibraries:       cfg.TVLibraries,
 		movieLibs:         cfg.MovieLibs,
@@ -2866,7 +2873,7 @@ func (h *MediaHandler) selectMovieLibrary(path, title, year string) (string, err
 	}
 	selector := h.movieSelector
 	if selector == nil {
-		selector = library.NewSelectorWithConfig(library.SelectorConfig{Libraries: h.movieLibs, DB: h.db})
+		selector = library.NewSelectorWithConfig(library.SelectorConfig{Libraries: h.movieLibs, DB: h.db, Placement: h.placement})
 	}
 	selection, err := selector.SelectMovieLibrary(title, year, info.Size())
 	if err != nil {

@@ -293,6 +293,7 @@ type Organizer struct {
 	jellyfinClient       *jellyfin.Client
 	playbackSafety       bool
 	db                   *database.MediaDB
+	placement            *library.PlacementSource
 	syncService          *syncsvc.SyncService
 	pathIndexer          PathIndexer
 	pluginClient         *jellyfin.PluginClient
@@ -339,6 +340,7 @@ func NewOrganizer(libraries []string, options ...func(*Organizer)) (*Organizer, 
 		SonarrClient:  org.sonarrClient,
 		CacheDuration: 5 * time.Minute,
 		DB:            org.db,
+		Placement:     org.placement,
 	})
 
 	return org, nil
@@ -439,6 +441,14 @@ func WithPluginClient(client *jellyfin.PluginClient, pauseOnScan bool) func(*Org
 func WithDatabase(db *database.MediaDB) func(*Organizer) {
 	return func(o *Organizer) {
 		o.db = db
+	}
+}
+
+// WithPlacement shares placement settings with the organizer's selector so
+// a config reload reaches it.
+func WithPlacement(src *library.PlacementSource) func(*Organizer) {
+	return func(o *Organizer) {
+		o.placement = src
 	}
 }
 
