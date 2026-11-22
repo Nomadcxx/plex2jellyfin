@@ -434,6 +434,14 @@ needs_review_after = 4
 		m.permDirMode,
 	)
 
+	configStr += fmt.Sprintf(`
+[placement]
+policy = "%s"
+high_water_percent = 92
+group_franchises = true
+no_new_content = []
+`, placementOptions[m.placementPolicy].value)
+
 	if m.sonarrEnabled {
 		configStr += fmt.Sprintf(`
 [sonarr]

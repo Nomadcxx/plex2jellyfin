@@ -16,6 +16,7 @@ import {
   FolderInput,
   FolderOutput,
   Gauge,
+  HardDrive,
   Loader2,
   Play,
   Plus,
@@ -56,9 +57,11 @@ import {
   stepErrors,
   WizardChecks,
 } from './setupDraft';
+import { placementPolicies } from '@/lib/placement';
 
 const steps: Array<{ id: SetupStep; label: string; icon: typeof Tv }> = [
   { id: 'media', label: 'Media', icon: Tv },
+  { id: 'placement', label: 'Placement', icon: HardDrive },
   { id: 'services', label: 'Services', icon: Server },
   { id: 'ai', label: 'AI', icon: Cpu },
   { id: 'runtime', label: 'Runtime', icon: Gauge },
@@ -221,6 +224,7 @@ export function SetupWizard({ status }: { status: SetupStatus }) {
           <div className="flex-1 px-5 py-6 sm:px-8 lg:px-10">
             <div className="w-full max-w-5xl">
               {current.id === 'media' && <MediaStep draft={draft} checks={checks} setChecks={setChecks} setPath={setPath} />}
+              {current.id === 'placement' && <PlacementStep draft={draft} setDraft={setDraft} />}
               {current.id === 'services' && (
                 <ServicesStep
                   draft={draft}
@@ -681,12 +685,36 @@ function RuntimeStep({ draft, setDraft, setChecks, runtime, uid, gid }: {
   );
 }
 
+function PlacementStep({ draft, setDraft }: { draft: SetupDraft; setDraft: React.Dispatch<React.SetStateAction<SetupDraft>> }) {
+  return (
+    <fieldset className="space-y-3 border-y border-zinc-800 py-6">
+      <legend className="sr-only">Placement policy</legend>
+      <p className="text-sm text-zinc-400">With more than one library drive, this decides where new movies and new shows go. New episodes always follow their show. You can change it later under Settings, Placement.</p>
+      {placementPolicies.map((option) => (
+        <label key={option.value} className="flex cursor-pointer items-start gap-3 border border-zinc-800 p-4 text-sm hover:border-zinc-700">
+          <input
+            type="radio"
+            name="setup-placement-policy"
+            value={option.value}
+            checked={draft.placement.policy === option.value}
+            onChange={() => setDraft((value) => ({ ...value, placement: { policy: option.value } }))}
+            aria-label={option.label}
+            className="mt-1 accent-amber-400"
+          />
+          <span><span className="font-medium text-zinc-200">{option.label}</span><span className="block text-zinc-400">{option.description}</span></span>
+        </label>
+      ))}
+    </fieldset>
+  );
+}
+
 function ReviewStep({ draft, runtime }: { draft: SetupDraft; runtime: RuntimeKind }) {
   const rows = useMemo(() => [
     ['TV', `${draft.watch.tv.length} incoming / ${draft.watch.seeding_tv.length} seeding / ${draft.libraries.tv.length} library`],
     ['Movies', `${draft.watch.movies.length} incoming / ${draft.watch.seeding_movies.length} seeding / ${draft.libraries.movies.length} library`],
     ['Services', (['sonarr', 'radarr', 'jellyfin'] as ServiceName[]).filter((name) => draft[name].enabled).map(label).join(', ') || 'None'],
     ['AI', draft.ai.enabled ? draft.ai.primary_model : 'Disabled'],
+    ['Placement', placementPolicies.find((option) => option.value === draft.placement.policy)?.label ?? draft.placement.policy],
     ['Transfer', draft.runtime.delete_source ? 'Move source' : 'Copy source'],
     ['Runtime', runtime],
   ], [draft, runtime]);
@@ -935,11 +963,12 @@ function LabeledInput({ label: text, value, onChange, placeholder }: { label: st
 function label(name: string) { return name[0].toUpperCase() + name.slice(1); }
 function serviceURL(name: ServiceName) { return name === 'sonarr' ? 'http://sonarr:8989' : name === 'radarr' ? 'http://radarr:7878' : 'http://jellyfin:8096'; }
 function stepTitle(step: SetupStep) {
-  return ({ media: 'Media paths', services: 'Connected services', ai: 'AI matching', runtime: 'Runtime behavior', review: 'Review configuration' } as const)[step];
+  return ({ media: 'Media paths', placement: 'Drive placement', services: 'Connected services', ai: 'AI matching', runtime: 'Runtime behavior', review: 'Review configuration' } as const)[step];
 }
 function stepBlurb(step: SetupStep) {
   return ({
     media: 'Incoming paths are where downloads land; library paths are where organized media lives.',
+    placement: 'How new movies and shows are spread across your library drives. The default suits most setups.',
     services: 'Wire up Sonarr, Radarr, and Jellyfin when you use them — skip anything you do not need.',
     ai: 'Optional Ollama assist for ambiguous filenames the regex parser cannot fix.',
     runtime: 'How often to catch up, whether to move or copy, and ownership for imported files.',

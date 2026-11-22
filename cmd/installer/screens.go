@@ -533,6 +533,28 @@ func (m model) renderPermissions() string {
 	return b.String()
 }
 
+func (m model) renderPlacement() string {
+	var b strings.Builder
+
+	b.WriteString(fgBold(Primary).Render("Drive Placement"))
+	b.WriteString("\n\n")
+	b.WriteString(fg(FgMuted).Render("Where new movies and new shows go when you have more than one library drive."))
+	b.WriteString("\n\n")
+
+	for i, option := range placementOptions {
+		prefix := "  "
+		if i == m.placementPolicy {
+			prefix = fg(Primary).Render("▸ ")
+		}
+		b.WriteString(fmt.Sprintf("%s%-16s %s\n", prefix, option.label, fg(FgMuted).Render(option.description)))
+	}
+
+	b.WriteString("\n" + fg(FgMuted).Render(
+		"New episodes always follow their show. Change this later in the web UI under Settings, Placement."))
+
+	return b.String()
+}
+
 func (m model) renderService() string {
 	var b strings.Builder
 

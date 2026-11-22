@@ -80,6 +80,8 @@ func (m model) View() string {
 		mainContent = m.renderWelcome()
 	case stepPaths:
 		mainContent = m.renderPaths()
+	case stepPlacement:
+		mainContent = m.renderPlacement()
 	case stepIntegrationsSonarr:
 		mainContent = m.renderSonarr()
 	case stepIntegrationsRadarr:
@@ -160,6 +162,8 @@ func (m model) getHelpText() string {
 		return help
 	case stepPaths:
 		return "Tab: Next field  •  +/-: Add/Remove folder  •  Enter: Continue  •  Esc: Back"
+	case stepPlacement:
+		return "↑/↓: Choose policy  •  Enter: Continue  •  Esc: Back"
 	case stepIntegrationsSonarr, stepIntegrationsRadarr, stepIntegrationsJellyfin:
 		return "Tab: Next field  •  T: Test  •  S: Skip  •  Enter: Continue  •  Esc: Back"
 	case stepIntegrationsAI:

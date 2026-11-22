@@ -53,6 +53,10 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			stepControlKeys = map[string]bool{
 				"+": true, "-": true,
 			}
+		case stepPlacement:
+			stepControlKeys = map[string]bool{
+				"up": true, "down": true, "k": true, "j": true,
+			}
 		case stepIntegrationsSonarr, stepIntegrationsRadarr, stepIntegrationsJellyfin:
 			stepControlKeys = map[string]bool{
 				"up": true, "down": true, "k": true, "j": true,
@@ -226,6 +230,8 @@ func (m model) handleKeyPress(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m.handleWelcomeKeys(key)
 	case stepPaths:
 		return m.handlePathsKeys(key)
+	case stepPlacement:
+		return m.handlePlacementKeys(key)
 	case stepIntegrationsSonarr:
 		return m.handleSonarrKeys(key)
 	case stepIntegrationsRadarr:
@@ -292,6 +298,24 @@ func (m model) handlePathsKeys(key string) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.pathsError = ""
+		return m.nextStep()
+	case "esc":
+		return m.prevStep()
+	}
+	return m, nil
+}
+
+func (m model) handlePlacementKeys(key string) (tea.Model, tea.Cmd) {
+	switch key {
+	case "up", "k":
+		if m.placementPolicy > 0 {
+			m.placementPolicy--
+		}
+	case "down", "j":
+		if m.placementPolicy < len(placementOptions)-1 {
+			m.placementPolicy++
+		}
+	case "enter":
 		return m.nextStep()
 	case "esc":
 		return m.prevStep()

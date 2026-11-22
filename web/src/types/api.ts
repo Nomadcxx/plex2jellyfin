@@ -291,6 +291,11 @@ export interface components {
       jellyfin: components["schemas"]["SetupJellyfin"];
       ai: components["schemas"]["SetupAI"];
       runtime: components["schemas"]["SetupRuntime"];
+      placement: components["schemas"]["SetupPlacement"];
+    };
+    SetupPlacement: {
+      /** @enum {string} */
+      policy: "even_fill" | "most_free" | "fill_in_order";
     };
     SetupPaths: {
       tv: string[];
