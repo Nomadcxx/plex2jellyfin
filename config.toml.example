@@ -52,6 +52,20 @@ url = "http://localhost:7878"
 api_key = ""
 notify_on_import = true
 
+# Drive placement: which drive receives new movies and new shows.
+# Existing shows always stay on their drive and are never split.
+# policy: "even_fill" (default, keeps drives at similar fill levels),
+#         "most_free" (most free bytes), or "fill_in_order" (first drive under
+#         the high-water mark, in library order)
+# high_water_percent: drives above this fill level get no new movies or shows
+# no_new_content: drive mount points that get no new movies or shows
+[placement]
+policy = "even_fill"
+high_water_percent = 92
+group_franchises = true
+no_new_content = []
+# no_new_content = ["/mnt/STORAGE8"]
+
 # File permissions (optional, bare metal only — no effect in Docker)
 # Leave user/group empty to preserve source ownership.
 [permissions]

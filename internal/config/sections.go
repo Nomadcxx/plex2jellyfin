@@ -27,6 +27,7 @@ var sections = map[string]sectionAccessor{
 	"logging":     {get: func(c *Config) any { return c.Logging }, set: setLogging},
 	"options":     {get: func(c *Config) any { return c.Options }, set: setOptions},
 	"permissions": {get: func(c *Config) any { return c.Permissions }, set: setPermissions},
+	"placement":   {get: func(c *Config) any { return c.Placement }, set: setPlacement},
 }
 
 func SectionNames() []string {
@@ -174,6 +175,18 @@ func setPermissions(c *Config, raw json.RawMessage) error {
 		return err
 	}
 	c.Permissions = v
+	return nil
+}
+
+func setPlacement(c *Config, raw json.RawMessage) error {
+	var v PlacementConfig
+	if err := decodeSection(raw, &v); err != nil {
+		return err
+	}
+	if err := v.Validate(); err != nil {
+		return err
+	}
+	c.Placement = v
 	return nil
 }
 

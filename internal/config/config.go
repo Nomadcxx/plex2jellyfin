@@ -41,6 +41,7 @@ type Config struct {
 	AI               AIConfig               `mapstructure:"ai"`
 	API              APIConfig              `mapstructure:"api"`
 	MetadataRecovery MetadataRecoveryConfig `mapstructure:"metadata_recovery" toml:"metadata_recovery"`
+	Placement        PlacementConfig        `mapstructure:"placement"`
 	Password         string                 `mapstructure:"password" secret:"true"`
 	PasswordHash     string                 `mapstructure:"password_hash" secret:"true"`
 	SecureCookies    bool                   `mapstructure:"secure_cookies"`
@@ -312,6 +313,7 @@ func DefaultConfig() *Config {
 			ScanFrequency: "5m",
 			HealthAddr:    ":8686",
 		},
+		Placement: DefaultPlacementConfig(),
 		Options: OptionsConfig{
 			DryRun:          false,
 			VerifyChecksums: false,
@@ -440,6 +442,10 @@ func loadFromPath(configPath string) (*Config, error) {
 	cfg := DefaultConfig()
 	if err := v.Unmarshal(cfg); err != nil {
 		return nil, fmt.Errorf("unable to unmarshal config: %w", err)
+	}
+	if err := cfg.Placement.Validate(); err != nil {
+		fmt.Fprintf(os.Stderr, "config warning: invalid [placement] (%v); using defaults\n", err)
+		cfg.Placement = DefaultPlacementConfig()
 	}
 
 	// Warn on keys in the TOML that the schema doesn't know about. Helps
@@ -820,6 +826,9 @@ allowed_origins = %s
 		c.Logging.Compress,
 		formatStringSlice(c.API.AllowedOrigins),
 	)
+
+	base += fmt.Sprintf("\n# ============================================================================\n# DRIVE PLACEMENT\n# Which drive receives new movies and new shows. Existing shows stay put.\n# policy: even_fill (similar fill levels), most_free, or fill_in_order\n# high_water_percent: drives above this get no new movies or shows\n# no_new_content: drive mount points that receive no new movies or shows\n# ============================================================================\n[placement]\npolicy = \"%s\"\nhigh_water_percent = %d\ngroup_franchises = %v\nno_new_content = %s\n",
+		c.Placement.Policy, c.Placement.HighWaterPercent, c.Placement.GroupFranchises, formatStringSlice(c.Placement.NoNewContent))
 
 	for _, mapping := range c.Jellyfin.PathMappings {
 		base += fmt.Sprintf("\n[[jellyfin.path_mappings]]\njellyfin = %q\ndaemon = %q\n", mapping.Jellyfin, mapping.Daemon)
