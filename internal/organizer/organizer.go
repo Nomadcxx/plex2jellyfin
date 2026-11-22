@@ -48,7 +48,9 @@ type OrganizationResult struct {
 	// InventoryError records post-publication inventory or replacement cleanup
 	// failures. The new target is already on disk, so Success stays true and
 	// TargetPath is set; callers can surface the consistency issue separately.
-	InventoryError    error
+	InventoryError error
+	// PlacementReason explains why the selector chose this library.
+	PlacementReason   string
 	sourceRetained    bool
 	publishedIdentity string
 	replacedExisting  bool
@@ -1255,7 +1257,11 @@ func (o *Organizer) organizeTVWithParsedAuto(sourcePath string, tv naming.TVShow
 	}
 
 	log.Printf("[organizer] tv library selected: title=%q lib=%s reason=%s", tv.Title, selection.Library, selection.Reason)
-	return o.organizeTVWithParsedAtLibrary(sourcePath, selection.Library, tv)
+	result, err := o.organizeTVWithParsedAtLibrary(sourcePath, selection.Library, tv)
+	if result != nil {
+		result.PlacementReason = selection.Reason
+	}
+	return result, err
 }
 
 func (o *Organizer) OrganizeTVWithParsed(sourcePath, libraryPath string, tv naming.TVShowInfo) (*OrganizationResult, error) {

@@ -2920,3 +2920,24 @@ func TestReplayDeferredOperation_WaitsForShutdown(t *testing.T) {
 		t.Fatal("replayDeferredOperation goroutine should complete after cancel")
 	}
 }
+
+func TestUpdateDecisionOrganizeWritesPlacementReason(t *testing.T) {
+	db, err := database.OpenPath(filepath.Join(t.TempDir(), "handler-test.db"))
+	require.NoError(t, err)
+	defer db.Close()
+
+	id, err := db.InsertDecision(database.ParseDecision{SourcePath: "/in/a.mkv", SourceFilename: "a.mkv", EventAt: time.Now().UTC()})
+	require.NoError(t, err)
+
+	handler := &MediaHandler{db: db, logger: logging.Nop()}
+	reason := "even_fill: /x 48.0% -> 48.2% (5 eligible)"
+	require.NoError(t, handler.updateDecisionOrganize(id, &organizer.OrganizationResult{
+		Success:         true,
+		TargetPath:      "/x/a.mkv",
+		PlacementReason: reason,
+	}, nil))
+
+	got, err := db.GetDecision(id)
+	require.NoError(t, err)
+	assert.Equal(t, reason, got.PlacementReason)
+}

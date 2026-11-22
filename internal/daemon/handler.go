@@ -973,7 +973,7 @@ func (h *MediaHandler) processFile(path string) {
 
 	var result *organizer.OrganizationResult
 	var err error
-	var targetLib string
+	var targetLib, placementReason string
 	var mediaType notify.MediaType
 
 	var parsedTitle string
@@ -1167,13 +1167,14 @@ func (h *MediaHandler) processFile(path string) {
 				}
 			}
 
-			selectedLibrary, selectErr := h.selectMovieLibrary(path, movieInfo.Title, movieInfo.Year)
+			selection, selectErr := h.selectMovieLibrary(path, movieInfo.Title, movieInfo.Year)
 			if selectErr != nil {
 				targetLib = ""
 				err = fmt.Errorf("select movie library: %w", selectErr)
 				h.updateDecisionOrganize(decisionID, nil, err)
 			} else {
-				targetLib = selectedLibrary
+				targetLib = selection.Library
+				placementReason = selection.Reason
 			}
 
 			if err == nil {
@@ -1198,9 +1199,7 @@ func (h *MediaHandler) processFile(path string) {
 		}
 
 		if err == nil {
-			result, err = h.movieOrganizer.OrganizeMovieFinalized(path, targetLib, func(result *organizer.OrganizationResult, err error) {
-				h.updateDecisionOrganize(decisionID, result, err)
-			})
+			result, err = h.movieOrganizer.OrganizeMovieFinalized(path, targetLib, h.decisionFinalizer(decisionID, placementReason))
 		}
 	}
 
@@ -2499,6 +2498,7 @@ func (h *MediaHandler) updateDecisionOrganize(id int64, result *organizer.Organi
 		u.OrganizeOutcome = "success"
 		u.TargetPath = result.TargetPath
 		u.TargetAt = &now
+		u.PlacementReason = result.PlacementReason
 		// The move landed; a post-move indexing failure is recorded against
 		// the successful row so the file stays visible to the sweep and
 		// verification instead of being hidden behind a "failed" outcome.
@@ -2593,15 +2593,13 @@ func (h *MediaHandler) applyAIResult(item *PendingItem, aiResult *ai.Result) {
 			movieInfo.Year = item.MovieInfo.Year
 		}
 
-		var selectErr error
-		targetLib, selectErr = h.selectMovieLibrary(item.Path, movieInfo.Title, movieInfo.Year)
+		selection, selectErr := h.selectMovieLibrary(item.Path, movieInfo.Title, movieInfo.Year)
 		if selectErr != nil {
 			err = fmt.Errorf("select movie library for AI result: %w", selectErr)
 			h.updateDecisionOrganize(item.ParseDecisionID, nil, err)
 		} else {
-			result, err = h.movieOrganizer.OrganizeMovieWithParsedFinalized(item.Path, targetLib, movieInfo, func(result *organizer.OrganizationResult, err error) {
-				h.updateDecisionOrganize(item.ParseDecisionID, result, err)
-			})
+			targetLib = selection.Library
+			result, err = h.movieOrganizer.OrganizeMovieWithParsedFinalized(item.Path, targetLib, movieInfo, h.decisionFinalizer(item.ParseDecisionID, selection.Reason))
 		}
 	}
 
@@ -2773,11 +2771,15 @@ func (h *MediaHandler) organizeWithRegexFallback(item *PendingItem) {
 			}
 		}
 		targetLib = item.TargetLib
+		placementReason := ""
 		if targetLib == "" {
 			if item.MovieInfo == nil {
 				err = fmt.Errorf("movie identity unavailable for library selection")
 			} else {
-				targetLib, err = h.selectMovieLibrary(item.Path, item.MovieInfo.Title, item.MovieInfo.Year)
+				var selection *library.SelectionResult
+				if selection, err = h.selectMovieLibrary(item.Path, item.MovieInfo.Title, item.MovieInfo.Year); err == nil {
+					targetLib, placementReason = selection.Library, selection.Reason
+				}
 			}
 			if err != nil {
 				err = fmt.Errorf("select movie library for regex fallback: %w", err)
@@ -2798,9 +2800,7 @@ func (h *MediaHandler) organizeWithRegexFallback(item *PendingItem) {
 			return
 		}
 		if err == nil {
-			result, err = h.movieOrganizer.OrganizeMovieFinalized(item.Path, targetLib, func(result *organizer.OrganizationResult, err error) {
-				h.updateDecisionOrganize(item.ParseDecisionID, result, err)
-			})
+			result, err = h.movieOrganizer.OrganizeMovieFinalized(item.Path, targetLib, h.decisionFinalizer(item.ParseDecisionID, placementReason))
 		}
 	}
 
@@ -2866,20 +2866,27 @@ func (h *MediaHandler) organizeWithRegexFallback(item *PendingItem) {
 	h.logEntry(result, mediaType, parsedTitle, parsedYear, activity.MethodRegex, 0.0, duration, sonarrNotified, radarrNotified)
 }
 
-func (h *MediaHandler) selectMovieLibrary(path, title, year string) (string, error) {
+func (h *MediaHandler) selectMovieLibrary(path, title, year string) (*library.SelectionResult, error) {
 	info, err := os.Stat(path)
 	if err != nil {
-		return "", fmt.Errorf("stat movie source: %w", err)
+		return nil, fmt.Errorf("stat movie source: %w", err)
 	}
 	selector := h.movieSelector
 	if selector == nil {
 		selector = library.NewSelectorWithConfig(library.SelectorConfig{Libraries: h.movieLibs, DB: h.db, Placement: h.placement})
 	}
-	selection, err := selector.SelectMovieLibrary(title, year, info.Size())
-	if err != nil {
-		return "", err
+	return selector.SelectMovieLibrary(title, year, info.Size())
+}
+
+// decisionFinalizer records a movie organize result on its parse decision,
+// with the reason its library was chosen.
+func (h *MediaHandler) decisionFinalizer(id int64, placementReason string) organizer.OrganizationFinalizer {
+	return func(result *organizer.OrganizationResult, err error) {
+		if result != nil && result.PlacementReason == "" {
+			result.PlacementReason = placementReason
+		}
+		h.updateDecisionOrganize(id, result, err)
 	}
-	return selection.Library, nil
 }
 
 func (h *MediaHandler) PruneActivityLogs(days int) error {
