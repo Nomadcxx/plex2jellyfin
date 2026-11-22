@@ -73,9 +73,10 @@ type placementCandidate struct {
 	Drive   Drive
 }
 
-// choose ranks libraries, in configured order, under the placement policy.
-// When none is eligible the error lists why each library was ruled out.
-func choose(p Placement, libraries []string, stat DriveStatFunc, size int64) (placementCandidate, string, error) {
+// eligibleDrives returns, in configured order, the libraries that may take a
+// new file of size bytes. When none qualifies the error lists why each
+// library was ruled out.
+func eligibleDrives(p Placement, libraries []string, stat DriveStatFunc, size int64) ([]placementCandidate, error) {
 	var eligible []placementCandidate
 	var excluded []string
 	var maxFree int64
@@ -101,31 +102,52 @@ func choose(p Placement, libraries []string, stat DriveStatFunc, size int64) (pl
 		}
 	}
 	if len(eligible) == 0 {
-		return placementCandidate{}, "", &InsufficientSpaceError{
+		return nil, &InsufficientSpaceError{
 			RequiredBytes: size,
 			Available:     maxFree,
 			Context:       "placement: " + strings.Join(excluded, "; "),
 		}
 	}
+	return eligible, nil
+}
 
+// choose picks the eligible library the placement policy prefers. Ties keep
+// the earlier library in configured order.
+func choose(p Placement, libraries []string, stat DriveStatFunc, size int64) (placementCandidate, string, error) {
+	eligible, err := eligibleDrives(p, libraries, stat, size)
+	if err != nil {
+		return placementCandidate{}, "", err
+	}
+	best := pickByPolicy(p.Policy, eligible, size)
+	return best, policyReason(p.Policy, best, len(eligible), size), nil
+}
+
+func policyReason(policy Policy, c placementCandidate, eligible int, size int64) string {
+	return fmt.Sprintf("%s: %s %.1f%% -> %.1f%% (%d eligible)", policyName(policy), c.Library, c.Drive.FillAfter(0), c.Drive.FillAfter(size), eligible)
+}
+
+func pickByPolicy(policy Policy, eligible []placementCandidate, size int64) placementCandidate {
 	best := eligible[0]
 	for _, c := range eligible[1:] {
-		switch p.Policy {
+		switch policyName(policy) {
 		case PolicyMostFree:
 			if c.Drive.Free > best.Drive.Free {
 				best = c
 			}
-		case PolicyFillInOrder:
-		default:
+		case PolicyEvenFill:
 			if c.Drive.FillAfter(size) < best.Drive.FillAfter(size) {
 				best = c
 			}
 		}
 	}
-	policy := p.Policy
-	if policy != PolicyMostFree && policy != PolicyFillInOrder {
-		policy = PolicyEvenFill
+	return best
+}
+
+// policyName maps an unset or unknown policy to the default.
+func policyName(p Policy) Policy {
+	switch p {
+	case PolicyMostFree, PolicyFillInOrder:
+		return p
 	}
-	reason := fmt.Sprintf("%s: %s %.1f%% -> %.1f%% (%d eligible)", policy, best.Library, best.Drive.FillAfter(0), best.Drive.FillAfter(size), len(eligible))
-	return best, reason, nil
+	return PolicyEvenFill
 }

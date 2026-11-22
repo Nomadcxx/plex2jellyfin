@@ -202,6 +202,8 @@ flowchart TB
 
 More detail: [architecture](https://nomadcxx.github.io/plex2jellyfin/docs/reference/architecture/).
 
+With several library drives, the daemon places new movies and new shows so drive fill levels even out over time, and keeps every show on one drive. See [how Plex2Jellyfin chooses a drive](https://nomadcxx.github.io/plex2jellyfin/docs/guides/drive-placement/).
+
 ## Naming Rules
 
 **Movies:** `Movies/Movie Name (YYYY)/Movie Name (YYYY).ext`

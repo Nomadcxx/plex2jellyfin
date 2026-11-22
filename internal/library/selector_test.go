@@ -582,3 +582,122 @@ func TestFindExistingShowDir_PunctuationVariants(t *testing.T) {
 		})
 	}
 }
+
+// policyRoots creates one temp library root per fill percentage and a fake
+// stat reporting each root as a 1000 GiB drive at that fill.
+func policyRoots(t *testing.T, fills ...int64) ([]string, map[string]Drive) {
+	t.Helper()
+	base := t.TempDir()
+	roots := make([]string, len(fills))
+	drives := make(map[string]Drive, len(fills))
+	for i, fill := range fills {
+		roots[i] = filepath.Join(base, string(rune('A'+i)))
+		requireDir(t, roots[i])
+		drives[roots[i]] = drive(1000, 1000-fill*10)
+	}
+	return roots, drives
+}
+
+func policySelector(roots []string, drives map[string]Drive, p Placement) *Selector {
+	return NewSelectorWithConfig(SelectorConfig{Libraries: roots, Placement: NewPlacementSource(p), Stat: fakeStat(drives)})
+}
+
+func TestSelectMovieLibraryNewMovieUsesEvenFill(t *testing.T) {
+	roots, drives := policyRoots(t, 80, 48, 60)
+	got, err := policySelector(roots, drives, Placement{Policy: PolicyEvenFill, HighWaterPercent: 92}).SelectMovieLibrary("New Film", "2024", GiB)
+	if err != nil || got.Library != roots[1] || !strings.HasPrefix(got.Reason, "even_fill:") {
+		t.Fatalf("got %+v %v", got, err)
+	}
+}
+
+func TestSelectMovieLibraryFranchiseWithinTolerance(t *testing.T) {
+	roots, drives := policyRoots(t, 48, 55)
+	requireDir(t, filepath.Join(roots[1], "The Conjuring (2013)"))
+	p := Placement{Policy: PolicyEvenFill, HighWaterPercent: 92, GroupFranchises: true}
+	got, err := policySelector(roots, drives, p).SelectMovieLibrary("The Conjuring", "2016", GiB)
+	if err != nil || got.Library != roots[1] || !strings.HasPrefix(got.Reason, "franchise:") {
+		t.Fatalf("got %+v %v", got, err)
+	}
+}
+
+func TestSelectMovieLibraryFranchiseOutsideToleranceFallsBack(t *testing.T) {
+	roots, drives := policyRoots(t, 48, 70)
+	requireDir(t, filepath.Join(roots[1], "The Conjuring (2013)"))
+	p := Placement{Policy: PolicyEvenFill, HighWaterPercent: 92, GroupFranchises: true}
+	got, err := policySelector(roots, drives, p).SelectMovieLibrary("The Conjuring", "2016", GiB)
+	if err != nil || got.Library != roots[0] || !strings.HasPrefix(got.Reason, "even_fill:") {
+		t.Fatalf("got %+v %v", got, err)
+	}
+}
+
+func TestSelectMovieLibraryFranchiseOverHighWaterIgnored(t *testing.T) {
+	roots, drives := policyRoots(t, 90, 95)
+	requireDir(t, filepath.Join(roots[1], "The Conjuring (2013)"))
+	p := Placement{Policy: PolicyEvenFill, HighWaterPercent: 92, GroupFranchises: true}
+	got, err := policySelector(roots, drives, p).SelectMovieLibrary("The Conjuring", "2016", GiB)
+	if err != nil || got.Library != roots[0] {
+		t.Fatalf("got %+v %v", got, err)
+	}
+}
+
+func TestSelectMovieLibraryFranchiseGroupingOff(t *testing.T) {
+	roots, drives := policyRoots(t, 48, 55)
+	requireDir(t, filepath.Join(roots[1], "The Conjuring (2013)"))
+	got, err := policySelector(roots, drives, Placement{Policy: PolicyEvenFill, HighWaterPercent: 92}).SelectMovieLibrary("The Conjuring", "2016", GiB)
+	if err != nil || got.Library != roots[0] {
+		t.Fatalf("got %+v %v", got, err)
+	}
+}
+
+func TestSelectTVShowLibraryNewShowUsesPolicy(t *testing.T) {
+	roots, drives := policyRoots(t, 80, 40)
+	got, err := policySelector(roots, drives, Placement{Policy: PolicyFillInOrder, HighWaterPercent: 92}).SelectTVShowLibrary("Brand New Show", "2025", GiB)
+	if err != nil || got.Library != roots[0] || !strings.HasPrefix(got.Reason, "fill_in_order:") || got.Available != drives[roots[0]].Free {
+		t.Fatalf("got %+v %v", got, err)
+	}
+}
+
+func TestSelectTVShowLibraryExistingShowIgnoresHighWater(t *testing.T) {
+	roots, drives := policyRoots(t, 95, 10)
+	requireDir(t, filepath.Join(roots[0], "Long Runner"))
+	for _, policy := range []Policy{PolicyEvenFill, PolicyMostFree, PolicyFillInOrder} {
+		got, err := policySelector(roots, drives, Placement{Policy: policy, HighWaterPercent: 92}).SelectTVShowLibrary("Long Runner", "", GiB)
+		if err != nil || got.Library != roots[0] {
+			t.Fatalf("%s: existing show moved off its drive: %+v %v", policy, got, err)
+		}
+	}
+}
+
+func TestSelectorSkipsUnmountedRootUnderEveryPolicy(t *testing.T) {
+	for _, policy := range []Policy{PolicyEvenFill, PolicyMostFree, PolicyFillInOrder} {
+		roots, drives := policyRoots(t, 10, 60, 70)
+		delete(drives, roots[0]) // emptiest root is unmounted
+		sel := policySelector(roots, drives, Placement{Policy: policy, HighWaterPercent: 92})
+		movie, err := sel.SelectMovieLibrary("New Film", "2024", GiB)
+		if err != nil || movie.Library == roots[0] {
+			t.Fatalf("%s movie: %+v %v", policy, movie, err)
+		}
+		show, err := sel.SelectTVShowLibrary("Brand New Show", "2025", GiB)
+		if err != nil || show.Library == roots[0] {
+			t.Fatalf("%s show: %+v %v", policy, show, err)
+		}
+
+		// Two roots, both unmounted: the error names each one.
+		delete(drives, roots[1])
+		_, err = policySelector(roots[:2], drives, Placement{Policy: policy, HighWaterPercent: 92}).SelectMovieLibrary("New Film", "2024", GiB)
+		var ise *InsufficientSpaceError
+		if !errors.As(err, &ise) || !strings.Contains(ise.Context, roots[0]+": unavailable") || !strings.Contains(ise.Context, roots[1]+": unavailable") {
+			t.Fatalf("%s: err = %v", policy, err)
+		}
+	}
+}
+
+func TestPreviewPlacementReportsPolicyChoice(t *testing.T) {
+	roots, drives := policyRoots(t, 70, 40, 50)
+	requireDir(t, filepath.Join(roots[0], "The Conjuring (2013)"))
+	sel := policySelector(roots, drives, Placement{Policy: PolicyMostFree, HighWaterPercent: 92, GroupFranchises: true})
+	got, err := sel.PreviewPlacement(5 * GiB)
+	if err != nil || got.Library != roots[1] || !strings.HasPrefix(got.Reason, "most_free: "+roots[1]) {
+		t.Fatalf("got %+v %v", got, err)
+	}
+}

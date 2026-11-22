@@ -14,7 +14,6 @@ import (
 	"github.com/Nomadcxx/plex2jellyfin/internal/mounts"
 	"github.com/Nomadcxx/plex2jellyfin/internal/sonarr"
 	"github.com/Nomadcxx/plex2jellyfin/internal/transfer"
-	"github.com/Nomadcxx/plex2jellyfin/internal/video"
 )
 
 type Selector struct {
@@ -22,6 +21,8 @@ type Selector struct {
 	sonarrClient *sonarr.Client
 	cache        *SeriesCache
 	db           *database.MediaDB // HOLDEN: Database for fast lookups
+	placement    *PlacementSource
+	stat         DriveStatFunc
 	mu           sync.RWMutex
 }
 
@@ -31,6 +32,8 @@ type SelectorConfig struct {
 	SonarrClient  *sonarr.Client
 	CacheDuration time.Duration     // Default: 5 minutes (deprecated - use DB)
 	DB            *database.MediaDB // HOLDEN: Database for fast lookups
+	Placement     *PlacementSource  // nil means default placement settings
+	Stat          DriveStatFunc     // nil means StatDrive
 }
 
 // NewSelector creates a new library selector with optional Sonarr integration
@@ -46,6 +49,11 @@ func NewSelectorWithConfig(cfg SelectorConfig) *Selector {
 		libraries:    cfg.Libraries,
 		sonarrClient: cfg.SonarrClient,
 		db:           cfg.DB,
+		placement:    cfg.Placement,
+		stat:         cfg.Stat,
+	}
+	if s.stat == nil {
+		s.stat = StatDrive
 	}
 
 	if cfg.CacheDuration == 0 {
@@ -149,42 +157,72 @@ func (s *Selector) SelectMovieLibrary(movieTitle string, year string, fileSize i
 		}, nil
 	}
 
-	var candidates []SelectionResult
-	for _, lib := range s.libraries {
-		available, err := AvailableSpace(lib)
-		if err != nil || available < fileSize {
-			continue
-		}
+	return s.selectForNewMovie(movieTitle, year, fileSize)
+}
 
-		hasExisting, franchiseCount := s.findRelatedContent(lib, movieTitle, year, true)
-		var reasons []string
-		if hasExisting {
-			reasons = append(reasons, fmt.Sprintf("Contains %d related items", franchiseCount))
-		}
+// franchiseTolerancePoints is how many fill points above the policy's choice
+// a drive holding related films may be and still receive the new film.
+const franchiseTolerancePoints = 10.0
 
-		spaceInGB := available / (1024 * 1024 * 1024)
-		reasons = append(reasons, fmt.Sprintf("%d GB available", spaceInGB))
-
-		candidates = append(candidates, SelectionResult{
-			Library:   lib,
-			Available: available,
-			Reason:    strings.Join(reasons, ", "),
-		})
+func (s *Selector) selectForNewMovie(movieTitle, year string, fileSize int64) (*SelectionResult, error) {
+	p := s.placement.Get()
+	eligible, err := eligibleDrives(p, s.libraries, s.stat, fileSize)
+	if err != nil {
+		return nil, err
+	}
+	winner := pickByPolicy(p.Policy, eligible, fileSize)
+	result := &SelectionResult{
+		Library:   winner.Library,
+		Reason:    policyReason(p.Policy, winner, len(eligible), fileSize),
+		Available: winner.Drive.Free,
+	}
+	if !p.GroupFranchises {
+		return result, nil
 	}
 
-	if len(candidates) == 0 {
-		return nil, fmt.Errorf("insufficient space: no suitable movie library has room for %d bytes", fileSize)
-	}
-
-	var best *SelectionResult
-	for i := range candidates {
-		if best == nil || s.scoreLibrary(candidates[i].Library, movieTitle, year, fileSize, true) >
-			s.scoreLibrary(best.Library, movieTitle, year, fileSize, true) {
-			best = &candidates[i]
+	// Related films win only within the tolerance; ties go to the policy's
+	// choice, then configured order.
+	limit := winner.Drive.FillAfter(fileSize) + franchiseTolerancePoints
+	var best *placementCandidate
+	bestCount := 0
+	consider := func(c placementCandidate) {
+		if c.Drive.FillAfter(fileSize) > limit {
+			return
+		}
+		if has, n := s.findRelatedContent(c.Library, movieTitle, year, true); has && n > bestCount {
+			best, bestCount = &c, n
 		}
 	}
+	consider(winner)
+	for _, c := range eligible {
+		if c.Library != winner.Library {
+			consider(c)
+		}
+	}
+	if best == nil {
+		return result, nil
+	}
+	return &SelectionResult{
+		Library:   best.Library,
+		Reason:    fmt.Sprintf("franchise: %d related items in %s (within %.0f pts of %s choice)", bestCount, best.Library, franchiseTolerancePoints, policyName(p.Policy)),
+		Available: best.Drive.Free,
+	}, nil
+}
 
-	return best, nil
+// PreviewPlacement reports where a new file of size bytes would go under
+// the placement policy, without franchise or database lookups.
+func (s *Selector) PreviewPlacement(size int64) (*SelectionResult, error) {
+	if len(s.libraries) == 0 {
+		return nil, fmt.Errorf("no libraries configured")
+	}
+	if len(s.libraries) == 1 {
+		return s.selectSingleLibrary(s.libraries[0], size)
+	}
+	c, reason, err := choose(s.placement.Get(), s.libraries, s.stat, size)
+	if err != nil {
+		return nil, err
+	}
+	return &SelectionResult{Library: c.Library, Reason: reason, Available: c.Drive.Free}, nil
 }
 
 func libraryContainingPath(path string, libraries []string) string {
@@ -351,106 +389,14 @@ func (s *Selector) resolveMultipleLocations(showName, year string, fileSize int6
 	}, nil
 }
 
-// selectForNewShow chooses a library for a show that doesn't exist anywhere yet.
-// Uses weighted scoring: free space (40%) + show count balance (60%) to prevent
-// concentration on a single volume (e.g., STORAGE5 holding 3x more than others).
+// selectForNewShow places a show that doesn't exist anywhere yet by the
+// placement policy.
 func (s *Selector) selectForNewShow(showName, year string, fileSize int64) (*SelectionResult, error) {
-	type candidate struct {
-		library   string
-		available int64
-		showCount int
+	c, reason, err := choose(s.placement.Get(), s.libraries, s.stat, fileSize)
+	if err != nil {
+		return nil, err
 	}
-
-	var candidates []candidate
-	var maxAvailable int64
-	spaceChecked := false
-	spaceUnavailable := false
-	for _, lib := range s.libraries {
-		available, err := AvailableSpace(lib)
-		if err != nil {
-			spaceUnavailable = true
-			continue
-		}
-		spaceChecked = true
-		if available > maxAvailable {
-			maxAvailable = available
-		}
-		if available < fileSize {
-			continue
-		}
-		count := s.countMediaItems(lib, false)
-		candidates = append(candidates, candidate{
-			library:   lib,
-			available: available,
-			showCount: count,
-		})
-	}
-
-	if len(candidates) == 0 {
-		if spaceChecked && !spaceUnavailable {
-			return nil, &InsufficientSpaceError{RequiredBytes: fileSize, Available: maxAvailable, Context: "configured TV libraries"}
-		}
-		return nil, fmt.Errorf("free space is unavailable in configured TV libraries")
-	}
-
-	// Find min show count for scoring
-	minShows := candidates[0].showCount
-	maxSpace := candidates[0].available
-	for _, c := range candidates[1:] {
-		if c.showCount < minShows {
-			minShows = c.showCount
-		}
-		if c.available > maxSpace {
-			maxSpace = c.available
-		}
-	}
-
-	// Score each candidate: prefer volumes with fewer shows AND adequate space
-	var best *candidate
-	bestScore := -1.0
-	for i := range candidates {
-		c := &candidates[i]
-		// Space score: 0.0 to 1.0 (fraction of max available)
-		spaceScore := float64(c.available) / float64(maxSpace)
-		// Balance score: 0.0 to 1.0 (inverse of show count relative to minimum)
-		balanceScore := 1.0
-		if c.showCount > 0 {
-			balanceScore = float64(minShows+1) / float64(c.showCount+1)
-		}
-		// Weighted: balance matters more to prevent lopsided distribution
-		score := spaceScore*0.4 + balanceScore*0.6
-		if score > bestScore {
-			bestScore = score
-			best = c
-		}
-	}
-
-	return &SelectionResult{
-		Library:   best.library,
-		Reason:    fmt.Sprintf("New show, balanced selection (%d GB free, %d shows)", best.available/(1024*1024*1024), best.showCount),
-		Available: best.available,
-	}, nil
-}
-
-func (s *Selector) scoreLibrary(library, title, year string, fileSize int64, isMovie bool) int {
-	score := 0
-
-	hasExisting, itemCount := s.findRelatedContent(library, title, year, isMovie)
-	if hasExisting {
-		score += 1000 + itemCount*100
-	}
-
-	available, _ := AvailableSpace(library)
-	spaceScore := int(available / (1024 * 1024 * 1024))
-	if spaceScore > 100 {
-		spaceScore = 100
-	}
-	score += spaceScore
-
-	itemCount = s.countMediaItems(library, isMovie)
-	score += min(itemCount/10, 50)
-
-	return score
+	return &SelectionResult{Library: c.Library, Reason: reason, Available: c.Drive.Free}, nil
 }
 
 func (s *Selector) findRelatedContent(library, title, year string, isMovie bool) (hasContent bool, itemCount int) {
@@ -477,36 +423,6 @@ func (s *Selector) findRelatedContent(library, title, year string, isMovie bool)
 	})
 
 	return hasContent, itemCount
-}
-
-func (s *Selector) countMediaItems(library string, isMovie bool) int {
-	count := 0
-
-	if isMovie {
-		_ = filepath.Walk(library, func(path string, info fs.FileInfo, err error) error {
-			if err == nil && !info.IsDir() {
-				if video.IsVideo(path) {
-					if strings.Contains(info.Name(), "(") && strings.Contains(info.Name(), ")") {
-						count++
-					}
-				}
-			}
-			return nil
-		})
-	} else {
-		_ = filepath.Walk(library, func(path string, info fs.FileInfo, err error) error {
-			if err == nil && !info.IsDir() {
-				if video.IsVideo(path) {
-					if strings.Contains(info.Name(), "S") && strings.Contains(info.Name(), "E") {
-						count++
-					}
-				}
-			}
-			return nil
-		})
-	}
-
-	return count
 }
 
 // AvailableSpace reports the free space in bytes at a library directory.
