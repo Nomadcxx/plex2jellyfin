@@ -2281,6 +2281,53 @@ func TestHydrateNegativeCacheWaitsForPersistedDestinationCapacity(t *testing.T) 
 	}
 }
 
+func TestRetryAfterCanonicalMovieChangesLibrary(t *testing.T) {
+	oldRoot, newRoot, watch := t.TempDir(), t.TempDir(), t.TempDir()
+	const title = "Canonical Placement"
+	year := 2026
+	source := filepath.Join(watch, "Canonical.Placement.2026.1080p.WEB-DL.mkv")
+	require.NoError(t, os.WriteFile(source, []byte("movie"), 0o644))
+	info, err := os.Stat(source)
+	require.NoError(t, err)
+	modifiedAt := info.ModTime()
+
+	db, err := database.OpenPath(filepath.Join(t.TempDir(), "media.db"))
+	require.NoError(t, err)
+	defer db.Close()
+	setCanonical := func(root string) {
+		t.Helper()
+		_, err := db.UpsertMovie(&database.Movie{
+			Title: title, Year: year, CanonicalPath: filepath.Join(root, "Canonical Placement (2026)"),
+			LibraryRoot: root, Source: "plex2jellyfin", SourcePriority: 100,
+		})
+		require.NoError(t, err)
+	}
+	setCanonical(oldRoot)
+	_, err = db.InsertDecision(database.ParseDecision{
+		SourcePath: source, SourceFilename: filepath.Base(source), SourceSize: info.Size(),
+		SourceModifiedAt: &modifiedAt, EventAt: time.Now().UTC(), MediaTypeGuessed: "movie",
+		ParsedTitle: title, ParsedYear: &year, RetryDestination: filepath.Join(oldRoot, "Canonical Placement (2026)"),
+		RetryRequiredBytes: info.Size(), OrganizeOutcome: "failed", OrganizeError: "insufficient space: need 5, have 0",
+	})
+	require.NoError(t, err)
+	newHandler := func() *MediaHandler {
+		handler, err := NewMediaHandler(MediaHandlerConfig{
+			TVLibraries: []string{t.TempDir()}, MovieLibs: []string{oldRoot, newRoot},
+			MovieWatchPaths: []string{watch}, Backend: transfer.BackendNative, Database: db, Logger: logging.Nop(),
+		})
+		require.NoError(t, err)
+		t.Cleanup(handler.Shutdown)
+		handler.retryCache.availableSpace = func(string) (int64, error) { return 0, nil }
+		return handler
+	}
+	assert.True(t, newHandler().ShouldSuppressRetry(source), "the original target still lacks capacity")
+
+	setCanonical(newRoot)
+	assert.False(t, newHandler().ShouldSuppressRetry(source), "the periodic scanner must allow the changed target")
+	newHandler().processFile(source)
+	assert.FileExists(t, filepath.Join(newRoot, "Canonical Placement (2026)", "Canonical Placement (2026).mkv"))
+}
+
 func TestRegexFallback_WritesParseDecision(t *testing.T) {
 	tmpLib := t.TempDir()
 	watchDir := t.TempDir()

@@ -511,7 +511,7 @@ func (h *MediaHandler) ShouldSuppressRetry(path string) bool {
 		return false
 	}
 	path = filepath.Clean(path)
-	if deferred, _, _ := h.retryCache.IsDeferred(retryCacheKey(path)); deferred {
+	if deferred, _, _ := h.retryDeferred(path); deferred {
 		return true
 	}
 	info, err := os.Stat(path)
@@ -520,6 +520,21 @@ func (h *MediaHandler) ShouldSuppressRetry(path string) bool {
 	}
 	_, unchanged := h.shouldSkipUnchangedSource(path, info)
 	return unchanged
+}
+
+func (h *MediaHandler) retryDeferred(path string) (bool, time.Duration, string) {
+	return h.retryCache.isDeferred(retryCacheKey(path), func(destination string, source os.FileInfo) bool {
+		if h.db == nil || h.movieSelector == nil {
+			return false
+		}
+		prior, err := h.db.GetMostRecentDecisionBySourcePath(path)
+		if err != nil || prior == nil || prior.MediaTypeGuessed != "movie" || prior.ParsedTitle == "" ||
+			prior.ParsedYear == nil || *prior.ParsedYear <= 0 || filepath.Clean(prior.RetryDestination) != filepath.Clean(destination) ||
+			prior.SourceModifiedAt == nil || !prior.SourceModifiedAt.Equal(source.ModTime()) || prior.SourceSize != source.Size() {
+			return false
+		}
+		return h.movieSelector.CanonicalMovieLibraryChanged(prior.ParsedTitle, *prior.ParsedYear, destination)
+	})
 }
 
 func (h *MediaHandler) allWatchPaths() []string {
@@ -928,7 +943,7 @@ func (h *MediaHandler) processFile(path string) {
 	}
 
 	// Skip unchanged failures until their backoff expires or destination capacity recovers.
-	if deferred, remaining, lastErr := h.retryCache.IsDeferred(retryCacheKey(path)); deferred {
+	if deferred, remaining, lastErr := h.retryDeferred(path); deferred {
 		h.logger.Debug("handler", "Skipping deferred organize retry",
 			logging.F("path", path),
 			logging.F("remaining", remaining.String()),
