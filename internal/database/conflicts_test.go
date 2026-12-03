@@ -239,6 +239,26 @@ func TestDetectConflicts_KeepsConflictWithLiveVideoDescendants(t *testing.T) {
 	}
 }
 
+func TestDetectConflicts_LeavesUnverifiableLocationsOpen(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+
+	live := writeConflictVideo(t, "episode.mkv")
+	unverifiable := filepath.Join(t.TempDir(), "loop")
+	if err := os.Symlink(unverifiable, unverifiable); err != nil {
+		t.Fatal(err)
+	}
+	insertUnresolvedConflict(t, db, "Example", "example", 2005, []string{unverifiable, live})
+
+	if _, err := db.DetectConflicts(); err == nil {
+		t.Fatal("expected a filesystem error when the location cannot be verified")
+	}
+	conflicts, err := db.GetUnresolvedConflicts()
+	if err != nil || len(conflicts) != 1 || len(conflicts[0].Locations) != 2 {
+		t.Fatalf("expected both locations to stay open, got %+v, %v", conflicts, err)
+	}
+}
+
 func TestDetectConflicts_FindsMovieAndSeriesConflicts(t *testing.T) {
 	db := setupTestDB(t)
 	defer db.Close()
