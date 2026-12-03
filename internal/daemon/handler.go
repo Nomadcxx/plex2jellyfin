@@ -110,6 +110,8 @@ const (
 	maxAIRetryAttempts             = 10
 	negativeCacheHydrationLookback = 30 * 24 * time.Hour
 	sampleVideoSkipReason          = "sample video; intentionally skipped"
+	sabTempHashSkipReason          = "obfuscated SAB temp-hash filename; waiting for SAB rename"
+	sabStaleHashSkipReason         = "stale obfuscated SAB hash; named video sibling exists"
 )
 
 // aiRetryBackoff returns the backoff duration for a given attempt count.
@@ -903,7 +905,7 @@ func (h *MediaHandler) processFile(path string) {
 	if IsObfuscatedSABFilename(path) {
 		h.logger.Debug("handler", "Skipping obfuscated SAB temp-hash filename",
 			logging.F("path", path))
-		h.retryCache.Record(path, "obfuscated SAB temp-hash filename; waiting for SAB rename")
+		h.retryCache.Record(path, sabTempHashSkipReason)
 		h.mu.Lock()
 		delete(h.pending, path)
 		delete(h.transientRetries, path)
@@ -917,7 +919,7 @@ func (h *MediaHandler) processFile(path string) {
 	if naming.IsObfuscatedFilename(filepath.Base(path)) && hasNamedVideoSibling(path) {
 		h.logger.Debug("handler", "Skipping stale obfuscated SAB hash with named video sibling",
 			logging.F("path", path))
-		h.retryCache.Record(path, "stale obfuscated SAB hash; named video sibling exists")
+		h.retryCache.Record(path, sabStaleHashSkipReason)
 		h.mu.Lock()
 		delete(h.pending, path)
 		delete(h.transientRetries, path)

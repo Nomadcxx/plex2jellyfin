@@ -89,6 +89,52 @@ func TestServerHealthDegradedWhileDeterministicFailureExists(t *testing.T) {
 	}
 }
 
+func TestServerReadinessCountsActionableBlocks(t *testing.T) {
+	handler := &MediaHandler{stats: NewStats(), retryCache: NewNegativeCache()}
+	server := NewServer(handler, nil, ":0", nil, "")
+	record := func(reason string) {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "video.mkv")
+		if err := os.WriteFile(path, []byte("video"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		handler.retryCache.Record(path, reason)
+	}
+	record(sampleVideoSkipReason)
+	record("incoming file quality evidence is unavailable")
+	record("obfuscated SAB temp-hash filename; waiting for SAB rename")
+	record("stale obfuscated SAB hash; named video sibling exists")
+
+	check := func(status string, total, actionable, readyCode int) {
+		t.Helper()
+		for _, endpoint := range []string{"/health", "/metrics"} {
+			w := httptest.NewRecorder()
+			server.httpServer.Handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, endpoint, nil))
+			var response struct {
+				Status     string `json:"status"`
+				Blocked    int    `json:"blocked_files"`
+				Actionable *int   `json:"actionable_blocked_files"`
+			}
+			if err := json.NewDecoder(w.Body).Decode(&response); err != nil {
+				t.Fatal(err)
+			}
+			if response.Blocked != total || response.Actionable == nil || *response.Actionable != actionable ||
+				(endpoint == "/health" && response.Status != status) {
+				t.Fatalf("%s returned %+v, want status %s, %d blocked and %d actionable", endpoint, response, status, total, actionable)
+			}
+		}
+		w := httptest.NewRecorder()
+		server.httpServer.Handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/ready", nil))
+		if w.Code != readyCode {
+			t.Fatalf("/ready returned %d, want %d", w.Code, readyCode)
+		}
+	}
+
+	check("healthy", 4, 0, http.StatusOK)
+	record("insufficient space in canonical library")
+	check("degraded", 5, 1, http.StatusServiceUnavailable)
+}
+
 func TestServerHealthUnhealthy(t *testing.T) {
 	handler, err := NewMediaHandler(MediaHandlerConfig{
 		TVLibraries: []string{"/tv"},
