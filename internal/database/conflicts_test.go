@@ -1,6 +1,9 @@
 package database
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -80,6 +83,162 @@ func insertConflictRow(t *testing.T, db *MediaDB, table, title, normTitle string
 	}
 }
 
+func insertUnresolvedConflict(t *testing.T, db *MediaDB, title, normTitle string, year int, locations []string) {
+	t.Helper()
+	locationsJSON, err := json.Marshal(locations)
+	if err != nil {
+		t.Fatalf("marshal conflict locations: %v", err)
+	}
+	_, err = db.db.Exec(`
+		INSERT INTO conflicts (media_type, title, title_normalized, year, locations, created_at)
+		VALUES ('series', ?, ?, ?, ?, CURRENT_TIMESTAMP)
+	`, title, normTitle, year, string(locationsJSON))
+	if err != nil {
+		t.Fatalf("insert unresolved conflict: %v", err)
+	}
+}
+
+func assertConflictResolvedAt(t *testing.T, db *MediaDB, normTitle string, year int, wantPath string) {
+	t.Helper()
+	var resolved bool
+	var resolvedPath string
+	if err := db.db.QueryRow(`
+		SELECT resolved, resolved_path FROM conflicts
+		WHERE media_type = 'series' AND title_normalized = ? AND year = ?
+	`, normTitle, year).Scan(&resolved, &resolvedPath); err != nil {
+		t.Fatalf("read resolved conflict: %v", err)
+	}
+	if !resolved || resolvedPath != wantPath {
+		t.Fatalf("conflict resolved=%v at %q, want resolved at %q", resolved, resolvedPath, wantPath)
+	}
+}
+
+func TestDetectConflicts_RequiresLiveVideoInCanonicalLocations(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+	dropUniqueConstraint(t, db, "series")
+
+	root := t.TempDir()
+	emptyLocation := filepath.Join(root, "empty")
+	sampleLocation := filepath.Join(root, "sample")
+	liveLocation := filepath.Join(root, "live")
+	for _, dir := range []string{
+		emptyLocation,
+		filepath.Join(sampleLocation, "Sample"),
+		filepath.Join(liveLocation, "Season 01"),
+	} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("create location %s: %v", dir, err)
+		}
+	}
+	for path, contents := range map[string]string{
+		filepath.Join(sampleLocation, "Sample", "Example.S01E01.sample.mkv"): "sample",
+		filepath.Join(liveLocation, "Season 01", "Example.S01E02.mkv"):       "episode",
+	} {
+		if err := os.WriteFile(path, []byte(contents), 0o644); err != nil {
+			t.Fatalf("write video %s: %v", path, err)
+		}
+	}
+
+	const year = 2005
+	for _, location := range []string{emptyLocation, sampleLocation, liveLocation} {
+		insertConflictRow(t, db, "series", "Example", "example", year, location)
+	}
+	insertUnresolvedConflict(t, db, "Example", "example", year, []string{emptyLocation, sampleLocation, liveLocation})
+
+	for range 2 {
+		conflicts, err := db.DetectConflicts()
+		if err != nil {
+			t.Fatalf("DetectConflicts: %v", err)
+		}
+		if len(conflicts) != 0 {
+			t.Fatalf("empty/sample-only locations kept conflict unresolved: %+v", conflicts)
+		}
+	}
+	var count int
+	if err := db.db.QueryRow(`SELECT COUNT(*) FROM conflicts WHERE title_normalized = 'example'`).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != 1 {
+		t.Fatalf("repeated detection generated %d conflict rows, want 1", count)
+	}
+	assertConflictResolvedAt(t, db, "example", year, liveLocation)
+}
+
+func TestDetectConflicts_IgnoresStaleIndexedVideoPaths(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+
+	root := t.TempDir()
+	staleLocation := filepath.Join(root, "stale")
+	liveLocation := filepath.Join(root, "live")
+	liveSeason := filepath.Join(liveLocation, "Season 01")
+	if err := os.MkdirAll(liveSeason, 0o755); err != nil {
+		t.Fatalf("create live location: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(liveSeason, "Example.S01E01.mkv"), []byte("episode"), 0o644); err != nil {
+		t.Fatalf("write live video: %v", err)
+	}
+	year := 2005
+	if err := db.UpsertMediaFile(&MediaFile{
+		Path:            filepath.Join(staleLocation, "Season 01", "Example.S01E01.mkv"),
+		Size:            100,
+		MediaType:       "episode",
+		NormalizedTitle: "example",
+		Year:            &year,
+	}); err != nil {
+		t.Fatalf("insert stale indexed file: %v", err)
+	}
+	insertUnresolvedConflict(t, db, "Example", "example", year, []string{staleLocation, liveLocation})
+
+	conflicts, err := db.DetectConflicts()
+	if err != nil {
+		t.Fatalf("DetectConflicts: %v", err)
+	}
+	if len(conflicts) != 0 {
+		t.Fatalf("stale indexed path kept conflict unresolved: %+v", conflicts)
+	}
+	assertConflictResolvedAt(t, db, "example", year, liveLocation)
+}
+
+func TestDetectConflicts_KeepsConflictWithLiveVideoDescendants(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+
+	root := t.TempDir()
+	locations := []string{
+		filepath.Join(root, "first"),
+		filepath.Join(root, "empty"),
+		filepath.Join(root, "second"),
+	}
+	if err := os.MkdirAll(locations[1], 0o755); err != nil {
+		t.Fatalf("create empty location: %v", err)
+	}
+	filenames := []string{"Example.S01E01.mkv", "Example.S01E02.mkv"}
+	for i, location := range []string{locations[0], locations[2]} {
+		season := filepath.Join(location, "Season 01", "Disc 1")
+		if err := os.MkdirAll(season, 0o755); err != nil {
+			t.Fatalf("create location %s: %v", location, err)
+		}
+		path := filepath.Join(season, filenames[i])
+		if err := os.WriteFile(path, []byte("episode"), 0o644); err != nil {
+			t.Fatalf("write live video: %v", err)
+		}
+	}
+	insertUnresolvedConflict(t, db, "Example", "example", 2005, locations)
+
+	conflicts, err := db.DetectConflicts()
+	if err != nil {
+		t.Fatalf("DetectConflicts: %v", err)
+	}
+	if len(conflicts) != 1 {
+		t.Fatalf("live video descendants should keep the conflict unresolved, got %+v", conflicts)
+	}
+	if got := conflicts[0].Locations; len(got) != 2 || got[0] != locations[0] || got[1] != locations[2] {
+		t.Fatalf("unresolved conflict locations = %v, want only live locations %v and %v", got, locations[0], locations[2])
+	}
+}
+
 func TestDetectConflicts_FindsMovieAndSeriesConflicts(t *testing.T) {
 	db := setupTestDB(t)
 	defer db.Close()
@@ -89,12 +248,12 @@ func TestDetectConflicts_FindsMovieAndSeriesConflicts(t *testing.T) {
 	dropUniqueConstraint(t, db, "series")
 
 	// Movie conflict: same title_normalized+year, two different paths
-	insertConflictRow(t, db, "movies", "Dracula", "dracula", 2020, "/storage1/Dracula (2020)")
-	insertConflictRow(t, db, "movies", "Dracula", "dracula", 2020, "/storage5/Dracula (2020)")
+	insertConflictRow(t, db, "movies", "Dracula", "dracula", 2020, writeConflictVideo(t, "Dracula.mkv"))
+	insertConflictRow(t, db, "movies", "Dracula", "dracula", 2020, writeConflictVideo(t, "Dracula.mkv"))
 
 	// Series conflict: same title_normalized+year, two different paths
-	insertConflictRow(t, db, "series", "Rome", "rome", 2005, "/storage2/Rome (2005)")
-	insertConflictRow(t, db, "series", "Rome", "rome", 2005, "/storage7/Rome (2005)")
+	insertConflictRow(t, db, "series", "Rome", "rome", 2005, filepath.Dir(writeConflictVideo(t, "Rome.S01E01.mkv")))
+	insertConflictRow(t, db, "series", "Rome", "rome", 2005, filepath.Dir(writeConflictVideo(t, "Rome.S01E02.mkv")))
 
 	// Non-conflict: unique movie (should NOT appear)
 	insertConflictRow(t, db, "movies", "Inception", "inception", 2010, "/storage1/Inception (2010)")
@@ -150,8 +309,21 @@ func TestDetectConflicts_ResolvesStaleConflicts(t *testing.T) {
 	defer db.Close()
 
 	dropUniqueConstraint(t, db, "series")
-	insertConflictRow(t, db, "series", "Upload", "upload", 2020, "/storage1/Upload (2020)")
-	insertConflictRow(t, db, "series", "Upload", "upload", 2020, "/storage4/Upload (2020)")
+	root := t.TempDir()
+	liveLocation := filepath.Join(root, "storage1", "Upload (2020)")
+	staleLocation := filepath.Join(root, "storage4", "Upload (2020)")
+	liveVideo := filepath.Join(liveLocation, "Season 01", "Upload.S01E01.mkv")
+	staleVideo := filepath.Join(staleLocation, "Season 01", "Upload.S01E02.mkv")
+	for _, path := range []string{liveVideo, staleVideo} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatalf("create video directory: %v", err)
+		}
+		if err := os.WriteFile(path, []byte("episode"), 0o644); err != nil {
+			t.Fatalf("write video: %v", err)
+		}
+	}
+	insertConflictRow(t, db, "series", "Upload", "upload", 2020, liveLocation)
+	insertConflictRow(t, db, "series", "Upload", "upload", 2020, staleLocation)
 
 	if conflicts, err := db.DetectConflicts(); err != nil {
 		t.Fatalf("DetectConflicts failed: %v", err)
@@ -159,8 +331,11 @@ func TestDetectConflicts_ResolvesStaleConflicts(t *testing.T) {
 		t.Fatalf("expected initial conflict, got %d", len(conflicts))
 	}
 
-	if _, err := db.db.Exec(`DELETE FROM series WHERE canonical_path = ?`, "/storage4/Upload (2020)"); err != nil {
+	if _, err := db.db.Exec(`DELETE FROM series WHERE canonical_path = ?`, staleLocation); err != nil {
 		t.Fatalf("delete duplicate series row failed: %v", err)
+	}
+	if err := os.Remove(staleVideo); err != nil {
+		t.Fatalf("remove stale duplicate video: %v", err)
 	}
 
 	conflicts, err := db.DetectConflicts()
@@ -178,6 +353,7 @@ func TestDetectConflicts_ResolvesStaleConflicts(t *testing.T) {
 	if resolved != 1 {
 		t.Fatalf("resolved stale conflicts = %d, want 1", resolved)
 	}
+	assertConflictResolvedAt(t, db, "upload", 2020, liveLocation)
 }
 
 func TestDetectConflicts_NoConflictsReturnsEmpty(t *testing.T) {
@@ -232,8 +408,8 @@ func TestDetectConflicts_DropsQuarantineLocations(t *testing.T) {
 	insertConflictRow(t, db, "movies", "Silo", "silo", 2023, "/storage1/_plex2jellyfin_quarantine_20260607/Silo (2023)")
 
 	// Real conflict survives untouched.
-	insertConflictRow(t, db, "movies", "Dracula", "dracula", 2020, "/storage1/Dracula (2020)")
-	insertConflictRow(t, db, "movies", "Dracula", "dracula", 2020, "/storage5/Dracula (2020)")
+	insertConflictRow(t, db, "movies", "Dracula", "dracula", 2020, writeConflictVideo(t, "Dracula.mkv"))
+	insertConflictRow(t, db, "movies", "Dracula", "dracula", 2020, writeConflictVideo(t, "Dracula.mkv"))
 
 	conflicts, err := db.DetectConflicts()
 	if err != nil {
@@ -245,4 +421,13 @@ func TestDetectConflicts_DropsQuarantineLocations(t *testing.T) {
 	if conflicts[0].Title != "Dracula" || len(conflicts[0].Locations) != 2 {
 		t.Fatalf("unexpected survivor: %+v", conflicts[0])
 	}
+}
+
+func writeConflictVideo(t *testing.T, name string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(path, []byte("video"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
