@@ -124,6 +124,10 @@ func NewNegativeCache() *NegativeCache {
 // As a side effect it evicts entries whose source file no longer exists
 // (because rename/delete makes the original key meaningless).
 func (n *NegativeCache) IsDeferred(path string) (bool, time.Duration, string) {
+	return n.isDeferred(path, nil)
+}
+
+func (n *NegativeCache) isDeferred(path string, targetChanged func(string, os.FileInfo) bool) (bool, time.Duration, string) {
 	if n == nil {
 		return false, 0, ""
 	}
@@ -146,6 +150,10 @@ func (n *NegativeCache) IsDeferred(path string) (bool, time.Duration, string) {
 		return false, 0, ""
 	}
 	if e.resourceFailure && e.destinationPath != "" && e.requiredBytes > 0 && n.availableSpace != nil {
+		if targetChanged != nil && !info.IsDir() && targetChanged(e.destinationPath, info) {
+			delete(n.entries, path)
+			return false, 0, ""
+		}
 		available, err := n.availableSpace(e.destinationPath)
 		if err == nil {
 			if available < e.requiredBytes {

@@ -90,6 +90,41 @@ func (e *InsufficientSpaceError) Error() string {
 
 func (e *InsufficientSpaceError) DestinationPath() string { return e.Path }
 
+// CanonicalMovieLibraryChanged checks whether a known movie now belongs to a
+// different configured library than the destination of a failed transfer.
+func (s *Selector) CanonicalMovieLibraryChanged(title string, year int, failedDestination string) bool {
+	current, err := s.canonicalMovieSelection(title, year)
+	return err == nil && current != nil && current.Library != libraryContainingPath(failedDestination, s.libraries)
+}
+
+func (s *Selector) canonicalMovieSelection(title string, year int) (*SelectionResult, error) {
+	if s.db == nil {
+		return nil, nil
+	}
+	movie, err := s.db.GetMovieByTitle(title, year)
+	if err != nil {
+		return nil, fmt.Errorf("lookup canonical movie: %w", err)
+	}
+	if movie == nil {
+		return nil, nil
+	}
+	placementPath, placementKind := movie.CanonicalPath, "canonical path"
+	if placementPath == "" {
+		placementPath, placementKind = movie.LibraryRoot, "library root"
+	}
+	if placementPath == "" {
+		return nil, fmt.Errorf("known movie %q (%d) has no canonical path or library root", movie.Title, movie.Year)
+	}
+	canonicalLibrary := libraryContainingPath(placementPath, s.libraries)
+	if canonicalLibrary == "" {
+		return nil, fmt.Errorf("movie %s %s is outside configured movie libraries", placementKind, placementPath)
+	}
+	return &SelectionResult{
+		Library: canonicalLibrary,
+		Reason:  fmt.Sprintf("Database %s (%s): %s", placementKind, movie.Source, placementPath),
+	}, nil
+}
+
 func (s *Selector) SelectMovieLibrary(movieTitle string, year string, fileSize int64) (*SelectionResult, error) {
 	if len(s.libraries) == 0 {
 		return nil, fmt.Errorf("no libraries configured")
@@ -97,39 +132,23 @@ func (s *Selector) SelectMovieLibrary(movieTitle string, year string, fileSize i
 
 	// A known movie stays on its canonical library. Sending a replacement to
 	// another root when that disk is full would create a second library copy.
-	if s.db != nil && year != "" {
+	if year != "" {
 		yearInt := 0
 		fmt.Sscanf(year, "%d", &yearInt)
 
-		movie, err := s.db.GetMovieByTitle(movieTitle, yearInt)
+		selection, err := s.canonicalMovieSelection(movieTitle, yearInt)
 		if err != nil {
-			return nil, fmt.Errorf("lookup canonical movie: %w", err)
+			return nil, err
 		}
-		if movie != nil {
-			placementPath, placementKind := movie.CanonicalPath, "canonical path"
-			if placementPath == "" {
-				placementPath, placementKind = movie.LibraryRoot, "library root"
+		if selection != nil {
+			available, err := AvailableSpace(selection.Library)
+			if err != nil {
+				return nil, fmt.Errorf("movie exists in canonical library %s but free space is unavailable: %w", selection.Library, err)
 			}
-			if placementPath == "" {
-				return nil, fmt.Errorf("known movie %q (%d) has no canonical path or library root", movie.Title, movie.Year)
-			}
-
-			canonicalLibrary := libraryContainingPath(placementPath, s.libraries)
-			if canonicalLibrary != "" {
-				available, err := AvailableSpace(canonicalLibrary)
-				if err != nil {
-					return nil, fmt.Errorf("movie exists in canonical library %s but free space is unavailable: %w", canonicalLibrary, err)
-				}
-				// ponytail: defer the byte-capacity check until transfer, after the
-				// organizer can skip an existing equal-or-better copy at this path.
-				sourceDesc := fmt.Sprintf("Database %s (%s): %s", placementKind, movie.Source, placementPath)
-				return &SelectionResult{
-					Library:   canonicalLibrary,
-					Reason:    sourceDesc,
-					Available: available,
-				}, nil
-			}
-			return nil, fmt.Errorf("movie %s %s is outside configured movie libraries", placementKind, placementPath)
+			// ponytail: defer the byte-capacity check until transfer, after the
+			// organizer can skip an existing equal-or-better copy at this path.
+			selection.Available = available
+			return selection, nil
 		}
 	}
 
