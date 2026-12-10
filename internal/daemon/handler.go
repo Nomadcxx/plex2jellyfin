@@ -2562,13 +2562,14 @@ func (h *MediaHandler) applyAIResult(item *PendingItem, aiResult *ai.Result) {
 	var result *organizer.OrganizationResult
 	var err error
 	var targetLib string
+	decisionYear := aiResult.Year.Int()
 
 	if item.MediaType == "tv" {
 		tvInfo := naming.TVShowInfo{
 			Title: aiResult.Title,
 		}
-		if aiResult.Year != nil && aiResult.Year.Int() != nil {
-			tvInfo.Year = fmt.Sprintf("%d", *aiResult.Year.Int())
+		if decisionYear != nil {
+			tvInfo.Year = fmt.Sprintf("%d", *decisionYear)
 		}
 		if aiResult.Season != nil && aiResult.Season.Int() != nil {
 			tvInfo.Season = *aiResult.Season.Int()
@@ -2597,10 +2598,14 @@ func (h *MediaHandler) applyAIResult(item *PendingItem, aiResult *ai.Result) {
 		movieInfo := naming.MovieInfo{
 			Title: aiResult.Title,
 		}
-		if aiResult.Year != nil && aiResult.Year.Int() != nil {
-			movieInfo.Year = fmt.Sprintf("%d", *aiResult.Year.Int())
+		if decisionYear != nil {
+			movieInfo.Year = fmt.Sprintf("%d", *decisionYear)
 		} else if item.MovieInfo != nil {
 			movieInfo.Year = item.MovieInfo.Year
+			var year int
+			if _, err := fmt.Sscanf(movieInfo.Year, "%d", &year); err == nil {
+				decisionYear = &year
+			}
 		}
 
 		var selectErr error
@@ -2619,11 +2624,8 @@ func (h *MediaHandler) applyAIResult(item *PendingItem, aiResult *ai.Result) {
 		u := database.ParseUpdate{
 			ParseMethod:      string(activity.MethodAI),
 			ParsedTitle:      aiResult.Title,
+			ParsedYear:       decisionYear,
 			MediaTypeGuessed: item.MediaType,
-		}
-		if aiResult.Year != nil && aiResult.Year.Int() != nil {
-			y := *aiResult.Year.Int()
-			u.ParsedYear = &y
 		}
 		if aiResult.Season != nil && aiResult.Season.Int() != nil {
 			s := *aiResult.Season.Int()
