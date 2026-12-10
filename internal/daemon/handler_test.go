@@ -2281,6 +2281,107 @@ func TestHydrateNegativeCacheWaitsForPersistedDestinationCapacity(t *testing.T) 
 	}
 }
 
+func TestRetryAfterCanonicalMovieChangesLibrary(t *testing.T) {
+	oldRoot, newRoot, watch := t.TempDir(), t.TempDir(), t.TempDir()
+	const title = "Canonical Placement"
+	year := 2026
+	source := filepath.Join(watch, "Canonical.Placement.2026.1080p.WEB-DL.mkv")
+	require.NoError(t, os.WriteFile(source, []byte("movie"), 0o644))
+	info, err := os.Stat(source)
+	require.NoError(t, err)
+	modifiedAt := info.ModTime()
+
+	db, err := database.OpenPath(filepath.Join(t.TempDir(), "media.db"))
+	require.NoError(t, err)
+	defer db.Close()
+	setCanonical := func(root string) {
+		t.Helper()
+		_, err := db.UpsertMovie(&database.Movie{
+			Title: title, Year: year, CanonicalPath: filepath.Join(root, "Canonical Placement (2026)"),
+			LibraryRoot: root, Source: "plex2jellyfin", SourcePriority: 100,
+		})
+		require.NoError(t, err)
+	}
+	setCanonical(oldRoot)
+	_, err = db.InsertDecision(database.ParseDecision{
+		SourcePath: source, SourceFilename: filepath.Base(source), SourceSize: info.Size(),
+		SourceModifiedAt: &modifiedAt, EventAt: time.Now().UTC(), MediaTypeGuessed: "movie",
+		ParsedTitle: title, ParsedYear: &year, RetryDestination: filepath.Join(oldRoot, "Canonical Placement (2026)"),
+		RetryRequiredBytes: info.Size(), OrganizeOutcome: "failed", OrganizeError: "insufficient space: need 5, have 0",
+	})
+	require.NoError(t, err)
+	newHandler := func() *MediaHandler {
+		handler, err := NewMediaHandler(MediaHandlerConfig{
+			TVLibraries: []string{t.TempDir()}, MovieLibs: []string{oldRoot, newRoot},
+			MovieWatchPaths: []string{watch}, Backend: transfer.BackendNative, Database: db, Logger: logging.Nop(),
+		})
+		require.NoError(t, err)
+		t.Cleanup(handler.Shutdown)
+		handler.retryCache.availableSpace = func(string) (int64, error) { return 0, nil }
+		return handler
+	}
+	assert.True(t, newHandler().ShouldSuppressRetry(source), "the original target still lacks capacity")
+
+	setCanonical(newRoot)
+	assert.False(t, newHandler().ShouldSuppressRetry(source), "the periodic scanner must allow the changed target")
+	newHandler().processFile(source)
+	assert.FileExists(t, filepath.Join(newRoot, "Canonical Placement (2026)", "Canonical Placement (2026).mkv"))
+}
+
+func TestRetryAIOrganizedMovieWithFallbackYearAfterLibraryChange(t *testing.T) {
+	oldRoot, newRoot, watch := t.TempDir(), t.TempDir(), t.TempDir()
+	const title = "Corrected Title"
+	year := 2026
+	source := filepath.Join(watch, "Possible.Title.2026.mkv")
+	require.NoError(t, os.WriteFile(source, nil, 0o644))
+	available, err := library.AvailableSpace(oldRoot)
+	require.NoError(t, err)
+	// A sparse source triggers the native capacity check without filling the disk.
+	require.NoError(t, os.Truncate(source, available+(64<<20)))
+	info, err := os.Stat(source)
+	require.NoError(t, err)
+	modifiedAt := info.ModTime()
+
+	db, err := database.OpenPath(filepath.Join(t.TempDir(), "media.db"))
+	require.NoError(t, err)
+	defer db.Close()
+	setCanonical := func(root string) {
+		t.Helper()
+		_, err := db.UpsertMovie(&database.Movie{
+			Title: title, Year: year, CanonicalPath: filepath.Join(root, "Corrected Title (2026)"),
+			LibraryRoot: root, Source: "plex2jellyfin", SourcePriority: 100,
+		})
+		require.NoError(t, err)
+	}
+	setCanonical(oldRoot)
+	decisionID, err := db.InsertDecision(database.ParseDecision{
+		SourcePath: source, SourceFilename: filepath.Base(source), SourceSize: info.Size(),
+		SourceModifiedAt: &modifiedAt, EventAt: time.Now().UTC(), MediaTypeGuessed: "movie",
+		ParsedTitle: "Possible Title", ParsedYear: &year,
+	})
+	require.NoError(t, err)
+	handler, err := NewMediaHandler(MediaHandlerConfig{
+		MovieLibs: []string{oldRoot, newRoot}, MovieWatchPaths: []string{watch},
+		Backend: transfer.BackendNative, Database: db, Logger: logging.Nop(),
+	})
+	require.NoError(t, err)
+	defer handler.Shutdown()
+
+	handler.applyAIResult(&PendingItem{
+		Path: source, Filename: filepath.Base(source), MediaType: "movie", ParseDecisionID: decisionID,
+		MovieInfo: &naming.MovieInfo{Title: "Possible Title", Year: "2026"},
+	}, &ai.Result{Title: title})
+	decision, err := db.GetDecision(decisionID)
+	require.NoError(t, err)
+	require.NotNil(t, decision)
+	require.True(t, IsKnownCapacityShortfall(decision.OrganizeError), "%v", decision.OrganizeError)
+	require.Equal(t, filepath.Join(oldRoot, "Corrected Title (2026)"), decision.RetryDestination)
+	require.True(t, handler.ShouldSuppressRetry(source), "the original target still lacks capacity")
+
+	setCanonical(newRoot)
+	require.False(t, handler.ShouldSuppressRetry(source), "the moved movie should no longer be deferred by the old target")
+}
+
 func TestRegexFallback_WritesParseDecision(t *testing.T) {
 	tmpLib := t.TempDir()
 	watchDir := t.TempDir()
