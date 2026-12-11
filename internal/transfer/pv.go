@@ -3,6 +3,7 @@ package transfer
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -77,10 +78,10 @@ func (p *PVTransferer) Copy(src, dst string, opts TransferOptions) (*TransferRes
 	result := &TransferResult{Attempts: 0}
 	startTime := time.Now()
 
-	srcInfo, err := StatWithTimeout(src, 10*time.Second)
+	srcInfo, err := statTransferSource(src)
 	if err != nil {
-		result.Error = fmt.Errorf("%w: %v", ErrSourceNotFound, err)
-		return result, result.Error
+		result.Error = err
+		return result, err
 	}
 	result.BytesTotal = srcInfo.Size()
 
@@ -121,6 +122,10 @@ func (p *PVTransferer) Copy(src, dst string, opts TransferOptions) (*TransferRes
 				return result, nil
 			}
 		} else {
+			if errors.Is(err, os.ErrExist) {
+				result.Error = err
+				return result, err
+			}
 			lastErr = err
 		}
 

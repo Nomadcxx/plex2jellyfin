@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -48,7 +49,9 @@ type OrganizationResult struct {
 	// InventoryError records post-publication inventory or replacement cleanup
 	// failures. The new target is already on disk, so Success stays true and
 	// TargetPath is set; callers can surface the consistency issue separately.
-	InventoryError    error
+	InventoryError error
+	// PlacementReason explains why the selector chose this library.
+	PlacementReason   string
 	sourceRetained    bool
 	publishedIdentity string
 	replacedExisting  bool
@@ -293,6 +296,7 @@ type Organizer struct {
 	jellyfinClient       *jellyfin.Client
 	playbackSafety       bool
 	db                   *database.MediaDB
+	placement            *library.PlacementSource
 	syncService          *syncsvc.SyncService
 	pathIndexer          PathIndexer
 	pluginClient         *jellyfin.PluginClient
@@ -339,6 +343,7 @@ func NewOrganizer(libraries []string, options ...func(*Organizer)) (*Organizer, 
 		SonarrClient:  org.sonarrClient,
 		CacheDuration: 5 * time.Minute,
 		DB:            org.db,
+		Placement:     org.placement,
 	})
 
 	return org, nil
@@ -439,6 +444,14 @@ func WithPluginClient(client *jellyfin.PluginClient, pauseOnScan bool) func(*Org
 func WithDatabase(db *database.MediaDB) func(*Organizer) {
 	return func(o *Organizer) {
 		o.db = db
+	}
+}
+
+// WithPlacement shares placement settings with the organizer's selector so
+// a config reload reaches it.
+func WithPlacement(src *library.PlacementSource) func(*Organizer) {
+	return func(o *Organizer) {
+		o.placement = src
 	}
 }
 
@@ -575,9 +588,20 @@ func (o *Organizer) buildTransferOptions() transfer.TransferOptions {
 	}
 }
 
-func (o *Organizer) transferSource(sourcePath, targetPath string, opts transfer.TransferOptions, canonicalPath, libraryRoot string, replaceDestination bool) (*transfer.TransferResult, bool, error) {
+func (o *Organizer) transferSource(sourcePath, targetPath string, opts transfer.TransferOptions, canonicalPath, libraryRoot, mediaType string, replaceDestination bool) (*transfer.TransferResult, bool, error) {
 	if err := o.waitIfScanning(o.timeout); err != nil {
 		return &transfer.TransferResult{Error: err}, false, err
+	}
+	if !replaceDestination {
+		_, err := transfer.LstatWithTimeout(targetPath, 10*time.Second)
+		if err == nil {
+			err = fmt.Errorf("destination already exists: %s: %w", targetPath, os.ErrExist)
+			return &transfer.TransferResult{Error: err}, false, err
+		}
+		if !errors.Is(err, os.ErrNotExist) {
+			err = fmt.Errorf("inspect destination: %w", err)
+			return &transfer.TransferResult{Error: err}, false, err
+		}
 	}
 
 	mode := TransferMove
@@ -591,7 +615,7 @@ func (o *Organizer) transferSource(sourcePath, targetPath string, opts transfer.
 	var err error
 	switch mode {
 	case TransferMove:
-		result, err = o.moveTrackedSource(sourcePath, targetPath, opts, canonicalPath, libraryRoot, libraryRoot != "", "", replaceDestination)
+		result, err = o.moveTrackedSource(sourcePath, targetPath, opts, canonicalPath, libraryRoot, mediaType, libraryRoot != "", "", replaceDestination)
 	case TransferCopy:
 		if replaceDestination {
 			result, err = o.replaceWithRetainedCopy(sourcePath, targetPath, opts, o.transferer.Copy)
@@ -707,13 +731,19 @@ func replaceStagedFile(stagePath, targetPath, stageIdentity, targetIdentity stri
 	return nil
 }
 
-func (o *Organizer) moveTrackedSource(sourcePath, targetPath string, opts transfer.TransferOptions, canonicalPath, libraryRoot string, setLibraryRoot bool, expectedIdentity string, replaceDestination bool) (*transfer.TransferResult, error) {
+func (o *Organizer) moveTrackedSource(sourcePath, targetPath string, opts transfer.TransferOptions, canonicalPath, libraryRoot, mediaType string, setLibraryRoot bool, expectedIdentity string, replaceDestination bool) (*transfer.TransferResult, error) {
 	var file *database.MediaFile
 	if o.db != nil {
 		var err error
 		file, err = o.db.GetMediaFile(sourcePath)
 		if err != nil {
 			return &transfer.TransferResult{Error: err}, err
+		}
+		if file == nil && replaceDestination {
+			file, err = o.trackReplacementSource(sourcePath, targetPath, canonicalPath, mediaType)
+			if err != nil {
+				return &transfer.TransferResult{Error: err}, err
+			}
 		}
 	}
 	if file != nil {
@@ -774,6 +804,41 @@ func (o *Organizer) moveTrackedSource(sourcePath, targetPath string, opts transf
 		result = &transfer.TransferResult{Error: err}
 	}
 	return result, err
+}
+
+// trackReplacementSource lets a fresh download use the same move reservation
+// and recovery as an indexed source, preserving the destination's library links.
+func (o *Organizer) trackReplacementSource(sourcePath, targetPath, canonicalPath, mediaType string) (*database.MediaFile, error) {
+	info, err := transfer.StatWithTimeout(sourcePath, 10*time.Second)
+	if err != nil {
+		return nil, fmt.Errorf("inspect replacement source: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: %s", transfer.ErrSourceNotRegular, sourcePath)
+	}
+	file := &database.MediaFile{
+		Path:            sourcePath,
+		Size:            info.Size(),
+		ModifiedAt:      info.ModTime(),
+		MediaType:       mediaType,
+		NormalizedTitle: database.NormalizeTitle(filepath.Base(canonicalPath)),
+		Source:          "plex2jellyfin",
+		SourcePriority:  100,
+	}
+	existing, err := o.db.GetMediaFile(targetPath)
+	if err != nil {
+		return nil, fmt.Errorf("read replacement destination: %w", err)
+	}
+	if existing != nil && existing.MediaType == mediaType {
+		file.NormalizedTitle, file.Year = existing.NormalizedTitle, existing.Year
+		file.Season, file.Episode = existing.Season, existing.Episode
+		file.ParentMovieID = existing.ParentMovieID
+		file.ParentSeriesID, file.ParentEpisodeID = existing.ParentSeriesID, existing.ParentEpisodeID
+	}
+	if err := o.db.UpsertMediaFile(file); err != nil {
+		return nil, fmt.Errorf("track replacement source: %w", err)
+	}
+	return file, nil
 }
 
 func publishedMediaIdentity(result *transfer.TransferResult, path string) string {
@@ -1098,7 +1163,7 @@ func (o *Organizer) organizeMovieWithParsed(sourcePath, libraryPath string, movi
 
 	opts := o.buildTransferOptions()
 
-	result, sourceRetained, err := o.transferSource(sourcePath, targetPath, opts, movieDir, libraryPath, existingFile == targetPath)
+	result, sourceRetained, err := o.transferSource(sourcePath, targetPath, opts, movieDir, libraryPath, "movie", existingFile == targetPath)
 
 	if err != nil {
 		if skipped := alreadyOrganizedResult(sourcePath, targetPath); skipped != nil {
@@ -1245,7 +1310,11 @@ func (o *Organizer) organizeTVWithParsedAuto(sourcePath string, tv naming.TVShow
 	}
 
 	log.Printf("[organizer] tv library selected: title=%q lib=%s reason=%s", tv.Title, selection.Library, selection.Reason)
-	return o.organizeTVWithParsedAtLibrary(sourcePath, selection.Library, tv)
+	result, err := o.organizeTVWithParsedAtLibrary(sourcePath, selection.Library, tv)
+	if result != nil {
+		result.PlacementReason = selection.Reason
+	}
+	return result, err
 }
 
 func (o *Organizer) OrganizeTVWithParsed(sourcePath, libraryPath string, tv naming.TVShowInfo) (*OrganizationResult, error) {
@@ -1487,7 +1556,8 @@ func (o *Organizer) organizeTVWithParsed(sourcePath, libraryPath string, tv nami
 
 	opts := o.buildTransferOptions()
 
-	result, sourceRetained, err := o.transferSource(sourcePath, targetPath, opts, showDir, libraryPath, existingFile == targetPath)
+	replaceDestination := slices.Contains(replacedPaths, targetPath)
+	result, sourceRetained, err := o.transferSource(sourcePath, targetPath, opts, showDir, libraryPath, "episode", replaceDestination)
 
 	if err != nil {
 		if skipped := alreadyOrganizedResult(sourcePath, targetPath); skipped != nil {
@@ -1507,7 +1577,7 @@ func (o *Organizer) organizeTVWithParsed(sourcePath, libraryPath string, tv nami
 
 	var removedPaths []string
 	var replacementErrs []error
-	replacedExisting := existingFile == targetPath
+	replacedExisting := replaceDestination
 	for _, replacedPath := range replacedPaths {
 		if replacedPath == targetPath || replacedPath == sourcePath {
 			continue
@@ -1831,7 +1901,7 @@ func (o *Organizer) organizeExtrasRelease(releaseDir string, packInfo *naming.TV
 			result.Imported = append(result.Imported, item)
 			continue
 		}
-		transferResult, sourceRetained, err := o.transferSource(path, targetPath, opts, showDir, libraryRoot, false)
+		transferResult, sourceRetained, err := o.transferSource(path, targetPath, opts, showDir, libraryRoot, "episode", false)
 		if err != nil {
 			result.Unresolved = append(result.Unresolved, videos[i:]...)
 			result.Error = fmt.Errorf("extras transfer failed: %w", err)
@@ -1922,7 +1992,7 @@ func (o *Organizer) rollbackSeasonPackImports(imported []*OrganizationResult) er
 				libraryRoot = root
 			}
 		}
-		result, err := o.moveTrackedSource(item.TargetPath, item.SourcePath, o.buildTransferOptions(), "", libraryRoot, true, item.publishedIdentity, false)
+		result, err := o.moveTrackedSource(item.TargetPath, item.SourcePath, o.buildTransferOptions(), "", libraryRoot, "episode", true, item.publishedIdentity, false)
 		if err == nil && result != nil {
 			err = result.Validate()
 			if err == nil && !result.SourceRemoved {

@@ -1,6 +1,6 @@
 import type { SetupDraft } from '@/hooks/useSetup';
 
-export type SetupStep = 'media' | 'services' | 'ai' | 'runtime' | 'review';
+export type SetupStep = 'media' | 'placement' | 'services' | 'ai' | 'runtime' | 'review';
 export type RuntimeKind = 'native' | 'container';
 export type ServiceName = 'sonarr' | 'radarr' | 'jellyfin';
 
@@ -75,6 +75,9 @@ export function hydrateDraft(input: DeepPartial<SetupDraft> = {}, runtime: Runti
       verify_checksums: source.runtime?.verify_checksums ?? false,
       permissions,
     },
+    placement: {
+      policy: source.placement?.policy ?? 'even_fill',
+    },
   };
 }
 
@@ -109,6 +112,8 @@ export function stepErrors(step: SetupStep, draft: SetupDraft, checks: WizardChe
     return (['media', 'services', 'ai', 'runtime'] as SetupStep[]).flatMap((part) => stepErrors(part, draft, checks, runtime));
   }
   if (step === 'media') return mediaErrors(draft, checks);
+  // Placement always has a valid preselected policy, so the step can be skipped.
+  if (step === 'placement') return [];
   if (step === 'services') return serviceErrors(draft, checks);
   if (step === 'ai') return aiErrors(draft, checks);
 

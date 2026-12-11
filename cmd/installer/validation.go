@@ -489,7 +489,8 @@ func (m model) handleTaskComplete(msg taskCompleteMsg) (tea.Model, tea.Cmd) {
 			m.errors = append(m.errors, fmt.Sprintf("%s (skipped): %s", m.tasks[msg.index].name, msg.err))
 		} else {
 			m.tasks[msg.index].status = statusFailed
-			m.errors = append(m.errors, fmt.Sprintf("%s: %s", m.tasks[msg.index].name, msg.err))
+			m.taskFailure = fmt.Sprintf("%s: %s", m.tasks[msg.index].name, msg.err)
+			m.errors = append(m.errors, m.taskFailure)
 			m.step = stepComplete
 			return m, nil
 		}

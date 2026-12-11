@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"os"
@@ -108,9 +109,19 @@ func (c *Client) requestCtx(ctx context.Context, method, endpoint string, body i
 		}
 
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			defer resp.Body.Close()
-			bodyBytes, _ := io.ReadAll(resp.Body)
-			lastErr = fmt.Errorf("API error (status %d, attempt %d/3): %s", resp.StatusCode, attempt+1, string(bodyBytes))
+			detail := http.StatusText(resp.StatusCode)
+			mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+			if mediaType != "text/html" {
+				const maxErrorBytes = 4096
+				bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, maxErrorBytes+1))
+				if len(bodyBytes) > maxErrorBytes {
+					detail = strings.TrimSpace(string(bodyBytes[:maxErrorBytes])) + " (truncated)"
+				} else if text := strings.TrimSpace(string(bodyBytes)); text != "" {
+					detail = text
+				}
+			}
+			resp.Body.Close()
+			lastErr = fmt.Errorf("API error (status %d, attempt %d/3): %s", resp.StatusCode, attempt+1, detail)
 			if resp.StatusCode >= 500 && attempt < 2 {
 				time.Sleep(time.Duration(1<<uint(attempt)) * time.Second)
 				continue

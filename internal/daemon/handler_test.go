@@ -402,6 +402,37 @@ func TestMediaHandlerDoesNotReprocessUnchangedDuplicateSource(t *testing.T) {
 	assert.Equal(t, 1, count, "an unchanged duplicate should not create another decision row")
 }
 
+func TestMediaHandlerDefersUnknownExistingQuality(t *testing.T) {
+	tvLib := t.TempDir()
+	watchDir := t.TempDir()
+	source := filepath.Join(watchDir, "Show.S01E01.1080p.WEB-DL.mkv")
+	target := filepath.Join(tvLib, "Show", "Season 01", "Show S01E01.mkv")
+	require.NoError(t, os.MkdirAll(filepath.Dir(target), 0755))
+	require.NoError(t, os.WriteFile(source, []byte("incoming"), 0644))
+	require.NoError(t, os.WriteFile(target, []byte("existing"), 0644))
+	db, err := database.OpenPath(filepath.Join(t.TempDir(), "media.db"))
+	require.NoError(t, err)
+	defer db.Close()
+
+	handler, err := NewMediaHandler(MediaHandlerConfig{
+		TVLibraries:  []string{tvLib},
+		TVWatchPaths: []string{watchDir},
+		Database:     db,
+		Backend:      transfer.BackendNative,
+		Logger:       logging.Nop(),
+	})
+	require.NoError(t, err)
+	handler.processFile(source)
+	handler.processFile(source)
+
+	decisions, err := db.QueryDecisions(database.QueryFilter{SourceContains: source})
+	require.NoError(t, err)
+	require.Len(t, decisions, 1)
+	require.Contains(t, decisions[0].OrganizeError, "existing file quality evidence is unavailable")
+	require.True(t, handler.ShouldSuppressRetry(source))
+	require.FileExists(t, source)
+}
+
 func TestShouldSkipUnchangedSourceRechecksSourceMetadata(t *testing.T) {
 	source := filepath.Join(t.TempDir(), "Show.S01E01.mkv")
 	target := filepath.Join(t.TempDir(), "Show.S01E01.mkv")
@@ -673,8 +704,17 @@ func TestHandleFileEventDebouncesOnNormalizedPath(t *testing.T) {
 	if got := len(handler.pending); got != 1 {
 		t.Fatalf("expected one pending timer, got %d", got)
 	}
-	if _, exists := handler.pending["/watch/movies/movie.mkv"]; !exists {
+	path := "/watch/movies/movie.mkv"
+	timer, exists := handler.pending[path]
+	if !exists {
 		t.Fatalf("expected normalized path key in pending map")
+	}
+	t.Cleanup(func() { timer.Stop() })
+	if err := handler.HandleFileEvent(watcher.FileEvent{Path: path, Type: watcher.EventScan}); err != nil {
+		t.Fatal(err)
+	}
+	if handler.pending[path] != timer {
+		t.Fatal("a periodic scan restarted the watcher's debounce timer")
 	}
 }
 
@@ -3020,4 +3060,25 @@ func TestReplayDeferredOperation_WaitsForShutdown(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("replayDeferredOperation goroutine should complete after cancel")
 	}
+}
+
+func TestUpdateDecisionOrganizeWritesPlacementReason(t *testing.T) {
+	db, err := database.OpenPath(filepath.Join(t.TempDir(), "handler-test.db"))
+	require.NoError(t, err)
+	defer db.Close()
+
+	id, err := db.InsertDecision(database.ParseDecision{SourcePath: "/in/a.mkv", SourceFilename: "a.mkv", EventAt: time.Now().UTC()})
+	require.NoError(t, err)
+
+	handler := &MediaHandler{db: db, logger: logging.Nop()}
+	reason := "even_fill: /x 48.0% -> 48.2% (5 eligible)"
+	require.NoError(t, handler.updateDecisionOrganize(id, &organizer.OrganizationResult{
+		Success:         true,
+		TargetPath:      "/x/a.mkv",
+		PlacementReason: reason,
+	}, nil))
+
+	got, err := db.GetDecision(id)
+	require.NoError(t, err)
+	assert.Equal(t, reason, got.PlacementReason)
 }

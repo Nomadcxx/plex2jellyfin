@@ -8,6 +8,7 @@ import { useDuplicates } from '@/hooks/useDashboard';
 import { useJellystatOverview, mostViewedName, mostViewedPlays, JellystatRow } from '@/hooks/useJellystat';
 import { useDaemon } from '@/hooks/useDaemon';
 import { RecentlyAdded } from '@/components/dashboard/RecentlyAdded';
+import { DriveFillCard } from '@/components/dashboard/DriveFillCard';
 import { formatBytes } from '@/lib/utils';
 import { Database, HardDrive, Copy, FolderTree, Film, Tv, ListVideo, AlertTriangle, CheckCircle2, HelpCircle, BarChart3, Activity, Server } from 'lucide-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -101,6 +102,8 @@ export default function DashboardPage() {
                 icon={ListVideo}
               />
             </div>
+
+            <DriveFillCard />
           </>
         )}
 

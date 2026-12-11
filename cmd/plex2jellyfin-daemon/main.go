@@ -24,6 +24,7 @@ import (
 	"github.com/Nomadcxx/plex2jellyfin/internal/housekeeping"
 	"github.com/Nomadcxx/plex2jellyfin/internal/jellyfin"
 	"github.com/Nomadcxx/plex2jellyfin/internal/labeling"
+	"github.com/Nomadcxx/plex2jellyfin/internal/library"
 	"github.com/Nomadcxx/plex2jellyfin/internal/logging"
 	"github.com/Nomadcxx/plex2jellyfin/internal/notify"
 	"github.com/Nomadcxx/plex2jellyfin/internal/paths"
@@ -332,7 +333,9 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 		SyncHour:       3,
 	})
 
+	placementSrc := library.NewPlacementSource(library.PlacementFromConfig(cfg.Placement))
 	handler, err := daemon.NewMediaHandler(daemon.MediaHandlerConfig{
+		Placement:                    placementSrc,
 		TVLibraries:                  cfg.Libraries.TV,
 		MovieLibs:                    cfg.Libraries.Movies,
 		Watch:                        cfg.Watch,
@@ -451,6 +454,7 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 
 	reloadSupervisor := daemonreload.NewSupervisor()
 	reloadSupervisor.Register(daemonreload.NewLoggingReloadable(logger))
+	reloadSupervisor.Register(daemonreload.NewPlacementReloadable(placementSrc))
 	reloadSupervisor.Register(daemonreload.NewScannerReloadable(w, periodicScanner, handler))
 	if aiMatcher != nil {
 		reloadSupervisor.Register(daemonreload.NewAIReloadable(aiMatcher))
@@ -1057,7 +1061,7 @@ func performInitialScan(handler *daemon.MediaHandler, watchPaths []string, logge
 
 				// Create a file event for the existing file
 				event := watcher.FileEvent{
-					Type: watcher.EventCreate, // Treat as new file
+					Type: watcher.EventScan,
 					Path: path,
 				}
 

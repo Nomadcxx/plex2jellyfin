@@ -19,6 +19,7 @@ const (
 	EventWrite  EventType = "write"
 	EventMove   EventType = "move"
 	EventDelete EventType = "delete"
+	EventScan   EventType = "scan"
 )
 
 type FileEvent struct {

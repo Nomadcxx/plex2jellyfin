@@ -8,8 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
-	"strconv"
 	"strings"
 	"time"
 
@@ -35,9 +33,8 @@ func (m model) startInstallation() (tea.Model, tea.Cmd) {
 	if m.uninstallMode {
 		m.tasks = []installTask{
 			{name: "Check privileges", description: "Checking root access", execute: checkPrivileges, status: statusPending},
-			{name: "Stop daemon", description: "Stopping plex2jellyfin-daemon service", execute: stopDaemon, status: statusPending},
 			{name: "Disable service", description: "Disabling systemd service", execute: disableService, status: statusPending},
-			{name: "Remove binaries", description: "Removing binaries", execute: removeBinaries, optional: true, status: statusPending},
+			{name: "Remove binaries", description: "Removing binaries", execute: removeBinaries, status: statusPending},
 		}
 		// Handle config/database removal based on user choice
 		if !m.keepConfig {
@@ -58,26 +55,22 @@ func (m model) startInstallation() (tea.Model, tea.Cmd) {
 			})
 		}
 	} else if m.updateMode {
-		// Update mode: rebuild binaries and restart services, preserve config
 		m.tasks = []installTask{
 			{name: "Check privileges", description: "Checking root access", execute: checkPrivileges, status: statusPending},
 			{name: "Check dependencies", description: "Verifying Go installation", execute: checkDependencies, status: statusPending},
-			{name: "Stop services", description: "Stopping running services", execute: stopRunningServices, status: statusPending},
-			{name: "Build binaries", description: "Building plex2jellyfin and plex2jellyfin-daemon", execute: buildBinaries, status: statusPending},
-			{name: "Install binaries", description: "Installing to /usr/bin", execute: installBinaries, status: statusPending},
-			{name: "Refresh systemd", description: "Updating installed systemd units", execute: refreshSystemdUnits, status: statusPending},
-			{name: "Start services", description: "Restarting services", execute: restartServices, status: statusPending},
+			{name: "Update binaries", description: "Building, installing and restarting active services", execute: installBinaries, status: statusPending},
 		}
 	} else {
-		// Fresh install: full wizard flow
 		m.tasks = []installTask{
 			{name: "Check privileges", description: "Checking root access", execute: checkPrivileges, status: statusPending},
-			{name: "Check dependencies", description: "Verifying Go installation", execute: checkDependencies, status: statusPending},
-			{name: "Build binaries", description: "Building plex2jellyfin and plex2jellyfin-daemon", execute: buildBinaries, status: statusPending},
-			{name: "Install binaries", description: "Installing to /usr/bin", execute: installBinaries, status: statusPending},
-			{name: "Write config", description: "Writing configuration file", execute: writeConfig, status: statusPending},
-			// Scan happens here as a separate step (stepScanning) before systemd setup
 		}
+		if !m.packageManaged {
+			m.tasks = append(m.tasks,
+				installTask{name: "Check dependencies", description: "Verifying Go installation", execute: checkDependencies, status: statusPending},
+				installTask{name: "Install binaries", description: "Building and installing to /usr/bin", execute: installBinaries, status: statusPending},
+			)
+		}
+		m.tasks = append(m.tasks, installTask{name: "Write config", description: "Writing configuration file", execute: writeConfig, status: statusPending})
 		// Add systemd tasks only - scan triggers separately before these
 		m.postScanTasks = []installTask{
 			{name: "Setup systemd", description: "Installing systemd service", execute: setupSystemd, status: statusPending},
@@ -270,56 +263,20 @@ func checkPrivileges(m *model) error {
 
 func checkDependencies(m *model) error {
 	if _, err := exec.LookPath("go"); err != nil {
-		return fmt.Errorf("Go not found - install Go 1.21+")
-	}
-	return nil
-}
-
-func buildBinaries(m *model) error {
-	projectRoot, err := resolveInstallerProjectRoot()
-	if err != nil {
-		return err
-	}
-
-	cmds := []struct {
-		args []string
-		name string
-	}{
-		{[]string{"go", "build", "-o", "plex2jellyfin", "./cmd/plex2jellyfin"}, "plex2jellyfin"},
-		{[]string{"go", "build", "-o", "plex2jellyfin-daemon", "./cmd/plex2jellyfin-daemon"}, "plex2jellyfin-daemon"},
-		{[]string{"go", "build", "-o", "plex2jellyfin-web", "./cmd/plex2jellyfin-web"}, "plex2jellyfin-web"},
-		{[]string{"go", "build", "-o", "plex2jellyfin-installer", "./cmd/installer"}, "installer"},
-	}
-
-	for _, c := range cmds {
-		cmd := exec.Command(c.args[0], c.args[1:]...)
-		cmd.Dir = projectRoot
-		if err := runCommand(c.name, cmd, m.logFile); err != nil {
-			return err
-		}
+		return fmt.Errorf("Go not found - install Go 1.25 or later")
 	}
 	return nil
 }
 
 func installBinaries(m *model) error {
+	if m.packageManaged || packageManagedInstall() {
+		return errors.New("update Plex2Jellyfin with your package manager")
+	}
 	projectRoot, err := resolveInstallerProjectRoot()
 	if err != nil {
 		return err
 	}
-
-	binaries := []string{"plex2jellyfin", "plex2jellyfin-daemon", "plex2jellyfin-web", "plex2jellyfin-installer"}
-	for _, bin := range binaries {
-		srcBin := filepath.Join(projectRoot, bin)
-		if _, err := os.Stat(srcBin); os.IsNotExist(err) {
-			continue
-		}
-		cmd := exec.Command("install", "-Dm755", srcBin, filepath.Join("/usr/bin", bin))
-		if err := runCommand("install "+bin, cmd, m.logFile); err != nil {
-			return err
-		}
-		_ = os.Remove(srcBin)
-	}
-	return nil
+	return installSourceBinaries(projectRoot, "/usr/bin", m.updateMode, m.logFile)
 }
 
 func writeConfig(m *model) error {
@@ -339,18 +296,14 @@ func writeConfig(m *model) error {
 	}
 
 	configPath := filepath.Join(plex2jellyfinDir, "config.toml")
-	if err := os.WriteFile(configPath, []byte(configStr), 0600); err != nil {
+	if err := configpkg.AtomicWriteWithLock(configPath, []byte(configStr), 0600); err != nil {
 		return err
 	}
 
 	// Set ownership using actual user and configured group
 	actualUser := getActualUser()
 	if actualUser != "root" && actualUser != "" {
-		group := actualUser
-		if m.permGroup != "" {
-			group = m.permGroup
-		}
-		if err := exec.Command("chown", "-R", actualUser+":"+group, plex2jellyfinDir).Run(); err != nil {
+		if err := exec.Command("chown", "-R", actualUser+":"+m.permGroup, plex2jellyfinDir).Run(); err != nil {
 			fmt.Fprintf(os.Stderr, "warning: failed to chown config dir %s: %v\n", plex2jellyfinDir, err)
 		}
 	}
@@ -369,144 +322,43 @@ func (m *model) generateConfigString() (string, error) {
 		m.webhookSecret = generated
 	}
 
-	watch, libraries := m.watchLayout()
-
-	configStr := fmt.Sprintf(`[setup]
-# Managed by the setup wizards. completed = true tells the web UI to skip
-# its guided setup and only ask for a password. Written false until the
-# selected listeners start successfully (mirrors CLI/web two-phase setup).
-version = %d
-completed = false
-
-[watch]
-movies = [%s]
-tv = [%s]
-# Seeding roots hold completed downloads. Sources stay in place and are
-# hardlinked into the library when the filesystem allows it, copied otherwise.
-seeding_movies = [%s]
-seeding_tv = [%s]
-
-[libraries]
-movies = [%s]
-tv = [%s]
-
-[daemon]
-enabled = %t
-scan_frequency = "%s"
-
-[options]
-dry_run = false
-verify_checksums = false
-delete_source = true
-
-[permissions]
-user = "%s"
-group = "%s"
-file_mode = "%s"
-dir_mode = "%s"
-
-[metadata_recovery]
-# Passive recovery checks Jellyfin for metadata that arrives after import.
-passive_enabled = true
-# repair_enabled drives MetadataReconciler.RunRepair. Compatibility: before
-# 2026-08 this gated unknown-season refreshes; those now use
-# unknown_season_repair_enabled (default off).
-repair_enabled = false
-unknown_season_repair_enabled = false
-passive_interval_minutes = 60
-passive_batch_size = 25
-repair_batch_size = 5
-repair_cooldown_hours = 6
-needs_review_after = 4
-`,
-		setuppkg.CurrentVersion,
-		formatPathList(watch.Movies),
-		formatPathList(watch.TV),
-		formatPathList(watch.SeedingMovies),
-		formatPathList(watch.SeedingTV),
-		formatPathList(libraries.Movies),
-		formatPathList(libraries.TV),
-		m.serviceEnabled,
-		scanFrequencyToString(m.scanFrequency),
-		m.permUser,
-		m.permGroup,
-		m.permFileMode,
-		m.permDirMode,
-	)
-
+	cfg := configpkg.DefaultConfig()
+	cfg.Watch, cfg.Libraries = m.watchLayout()
+	cfg.Setup.Version = setuppkg.CurrentVersion
+	cfg.Daemon.Enabled = m.serviceEnabled
+	cfg.Daemon.ScanFrequency = scanFrequencyToString(m.scanFrequency)
+	cfg.Permissions = configpkg.PermissionsConfig{
+		User: m.permUser, Group: m.permGroup,
+		FileMode: m.permFileMode, DirMode: m.permDirMode,
+	}
+	cfg.Placement.Policy = placementOptions[m.placementPolicy].value
 	if m.sonarrEnabled {
-		configStr += fmt.Sprintf(`
-[sonarr]
-enabled = true
-url = "%s"
-api_key = "%s"
-`, m.sonarrURL, m.sonarrAPIKey)
+		cfg.Sonarr.Enabled = true
+		cfg.Sonarr.URL = m.sonarrURL
+		cfg.Sonarr.APIKey = m.sonarrAPIKey
 	}
-
 	if m.radarrEnabled {
-		configStr += fmt.Sprintf(`
-[radarr]
-enabled = true
-url = "%s"
-api_key = "%s"
-`, m.radarrURL, m.radarrAPIKey)
+		cfg.Radarr.Enabled = true
+		cfg.Radarr.URL = m.radarrURL
+		cfg.Radarr.APIKey = m.radarrAPIKey
 	}
-
 	if m.jellyfinEnabled {
-		configStr += fmt.Sprintf(`
-[jellyfin]
-enabled = true
-url = "%s"
-api_key = "%s"
-# Jellyfin webhook requests must send this same value in the
-# X-Plex2Jellyfin-Webhook-Secret header.
-webhook_secret = "%s"
-# Companion plugin shared secret; keep this the same value used for X-Plex2Jellyfin-Webhook-Secret.
-plugin_shared_secret = "%s"
-plugin_enabled = %t
-# Base URL the companion plugin calls back to (the plugin appends
-# /api/v1/webhooks/jellyfin). From Jellyfin's point of view - never
-# localhost when Jellyfin runs in a container.
-plugin_daemon_url = %s
-notify_on_import = true
-playback_safety = true
-verify_after_refresh = false
-`, m.jellyfinURL, m.jellyfinAPIKey, webhookSecret, webhookSecret, m.pluginInstall, strconv.Quote(m.pluginDaemonURL))
-		if len(m.pathMappings) > 0 {
-			configStr += "\n# Jellyfin container paths → P2J host paths (feedback-loop correlation).\n"
-			for _, mapping := range m.pathMappings {
-				configStr += fmt.Sprintf(`
-[[jellyfin.path_mappings]]
-jellyfin = %s
-daemon = %s
-`, strconv.Quote(mapping.Jellyfin), strconv.Quote(mapping.Daemon))
-			}
-		} else {
-			configStr += `
-# If Jellyfin reports paths from a different mount namespace than Plex2Jellyfin,
-# add one mapping per mounted library root. See:
-# https://nomadcxx.github.io/plex2jellyfin/docs/getting-started/path-mappings/
-#
-# [[jellyfin.path_mappings]]
-# jellyfin = "/path/as/jellyfin/sees/it"
-# daemon = "/path/as/plex2jellyfin/sees/it"
-`
-		}
+		cfg.Jellyfin.Enabled = true
+		cfg.Jellyfin.URL = m.jellyfinURL
+		cfg.Jellyfin.APIKey = m.jellyfinAPIKey
+		cfg.Jellyfin.WebhookSecret = webhookSecret
+		cfg.Jellyfin.PluginSharedSecret = webhookSecret
+		cfg.Jellyfin.PluginEnabled = m.pluginInstall
+		cfg.Jellyfin.PluginDaemonURL = m.pluginDaemonURL
+		cfg.Jellyfin.PathMappings = m.pathMappings
 	}
-
 	if m.aiEnabled && m.aiModel != "" {
-		configStr += fmt.Sprintf(`
-[ai]
-enabled = true
-ollama_endpoint = "%s"
-model = "%s"
-`, m.aiOllamaURL, m.aiModel)
-		if m.aiFallbackModel != "" {
-			configStr += fmt.Sprintf("fallback_model = \"%s\"\n", m.aiFallbackModel)
-		}
+		cfg.AI.Enabled = true
+		cfg.AI.OllamaEndpoint = m.aiOllamaURL
+		cfg.AI.Model = m.aiModel
+		cfg.AI.FallbackModel = m.aiFallbackModel
 	}
-
-	return configStr, nil
+	return cfg.ToTOML(), nil
 }
 
 func setupSystemd(m *model) error {
@@ -522,22 +374,31 @@ func setupSystemd(m *model) error {
 		actualUser = "root" // fallback, though this shouldn't happen in normal install
 	}
 
-	serviceContent := buildDaemonServiceUnit(actualUser)
-
-	if err := os.WriteFile(daemonServicePath, []byte(serviceContent), 0600); err != nil {
+	if err := setupUnit(m, daemonServicePath, buildDaemonServiceUnit(actualUser), "[Service]\nEnvironment=SUDO_USER="+actualUser+"\n"); err != nil {
 		return err
 	}
 	if m.serviceState != nil {
 		m.serviceState.daemonUnitWritten = true
 	}
 
-	exec.Command("systemctl", "daemon-reload").Run()
-
-	if err := exec.Command("systemctl", "enable", "plex2jellyfin-daemon.service").Run(); err != nil {
-		return fmt.Errorf("failed to enable service")
-	}
-
 	return nil
+}
+
+func setupUnit(m *model, path, unit, override string) error {
+	target, content := path, unit
+	if m.packageManaged {
+		target, content = filepath.Join(path+".d", "50-plex2jellyfin-installer.conf"), override
+		if err := os.MkdirAll(filepath.Dir(target), 0755); err != nil {
+			return err
+		}
+	}
+	if err := os.WriteFile(target, []byte(content), 0644); err != nil {
+		return err
+	}
+	if err := runCommand("reload systemd", exec.Command("systemctl", "daemon-reload"), m.logFile); err != nil {
+		return err
+	}
+	return runCommand("enable "+filepath.Base(path), exec.Command("systemctl", "enable", filepath.Base(path)), m.logFile)
 }
 
 func buildDaemonServiceUnit(actualUser string) string {
@@ -596,19 +457,16 @@ func setupWebSystemd(m *model) error {
 		actualUser = "root" // fallback, though this shouldn't happen in normal install
 	}
 
-	serviceContent := buildWebServiceUnit(actualUser, normalizedWebPort(m.webPort))
-
-	if err := os.WriteFile(webServicePath, []byte(serviceContent), 0600); err != nil {
+	port := normalizedWebPort(m.webPort)
+	override := "[Service]\nEnvironment=SUDO_USER=" + actualUser + "\n"
+	if port != "5522" {
+		override += "ExecStart=\nExecStart=/usr/bin/plex2jellyfin-web --host 127.0.0.1 --port " + port + "\n"
+	}
+	if err := setupUnit(m, webServicePath, buildWebServiceUnit(actualUser, port), override); err != nil {
 		return err
 	}
 	if m.serviceState != nil {
 		m.serviceState.webUnitWritten = true
-	}
-
-	exec.Command("systemctl", "daemon-reload").Run()
-
-	if err := exec.Command("systemctl", "enable", "plex2jellyfin-web.service").Run(); err != nil {
-		return fmt.Errorf("failed to enable web service")
 	}
 
 	return nil
@@ -710,99 +568,29 @@ WantedBy=multi-user.target
 `, actualUser, port)
 }
 
-func refreshSystemdUnits(m *model) error {
-	daemonExists := pathExists(daemonServicePath)
-	webExists := pathExists(webServicePath)
-	if !daemonExists && !webExists {
-		return nil
-	}
-
-	actualUser := getActualUser()
-	if actualUser == "" || actualUser == "root" {
-		actualUser = "root"
-	}
-
-	if daemonExists {
-		if err := os.WriteFile(daemonServicePath, []byte(buildDaemonServiceUnit(actualUser)), 0600); err != nil {
-			return fmt.Errorf("failed to refresh daemon service unit: %w", err)
-		}
-	}
-
-	if webExists {
-		port := existingWebServicePort(webServicePath, normalizedWebPort(m.webPort))
-		if err := os.WriteFile(webServicePath, []byte(buildWebServiceUnit(actualUser, port)), 0600); err != nil {
-			return fmt.Errorf("failed to refresh web service unit: %w", err)
-		}
-	}
-
-	exec.Command("systemctl", "daemon-reload").Run()
-	return nil
-}
-
-func pathExists(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
-}
-
-func existingWebServicePort(path, fallback string) string {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return fallback
-	}
-	match := regexp.MustCompile(`--port\s+([0-9]+)`).FindSubmatch(data)
-	if len(match) != 2 {
-		return fallback
-	}
-	return string(match[1])
-}
-
-// stopRunningServices stops plex2jellyfin-daemon and plex2jellyfin-web before an update
-func stopRunningServices(m *model) error {
-	// Track what was running so we can restart only those
-	m.daemonWasRunning = exec.Command("systemctl", "is-active", "--quiet", "plex2jellyfin-daemon.service").Run() == nil
-	m.webEnabled = exec.Command("systemctl", "is-active", "--quiet", "plex2jellyfin-web.service").Run() == nil
-
-	if m.daemonWasRunning {
-		if err := exec.Command("systemctl", "stop", "plex2jellyfin-daemon.service").Run(); err != nil {
-			return fmt.Errorf("failed to stop plex2jellyfin-daemon: %w", err)
-		}
-	}
-	if m.webEnabled {
-		if err := exec.Command("systemctl", "stop", "plex2jellyfin-web.service").Run(); err != nil {
-			return fmt.Errorf("failed to stop plex2jellyfin-web: %w", err)
-		}
-	}
-	return nil
-}
-
-// restartServices restarts services that were running before the update
-func restartServices(m *model) error {
-	if m.daemonWasRunning {
-		if err := exec.Command("systemctl", "start", "plex2jellyfin-daemon.service").Run(); err != nil {
-			return fmt.Errorf("failed to start plex2jellyfin-daemon: %w", err)
-		}
-	}
-	if m.webEnabled {
-		if err := exec.Command("systemctl", "start", "plex2jellyfin-web.service").Run(); err != nil {
-			return fmt.Errorf("failed to start plex2jellyfin-web: %w", err)
-		}
-	}
-	return nil
-}
-
-func stopDaemon(m *model) error {
-	exec.Command("systemctl", "stop", "plex2jellyfin-daemon.service").Run()
-	return nil
-}
-
 func disableService(m *model) error {
-	exec.Command("systemctl", "stop", "plex2jellyfin-daemon.service").Run()
-	exec.Command("systemctl", "disable", "plex2jellyfin-daemon.service").Run()
-	os.Remove("/etc/systemd/system/plex2jellyfin-daemon.service")
-	exec.Command("systemctl", "stop", "plex2jellyfin-web.service").Run()
-	exec.Command("systemctl", "disable", "plex2jellyfin-web.service").Run()
-	os.Remove("/etc/systemd/system/plex2jellyfin-web.service")
-	exec.Command("systemctl", "daemon-reload").Run()
+	if m.packageManaged || packageManagedInstall() {
+		return errors.New("remove Plex2Jellyfin with your package manager")
+	}
+	reload := false
+	for _, path := range []string{webServicePath, daemonServicePath} {
+		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+			continue
+		} else if err != nil {
+			return err
+		}
+		unit := filepath.Base(path)
+		if err := runCommand("disable "+unit, exec.Command("systemctl", "disable", "--now", unit), m.logFile); err != nil {
+			return err
+		}
+		if err := os.Remove(path); err != nil {
+			return err
+		}
+		reload = true
+	}
+	if reload {
+		return runCommand("reload systemd", exec.Command("systemctl", "daemon-reload"), m.logFile)
+	}
 	return nil
 }
 
@@ -814,7 +602,9 @@ func removeBinaries(m *model) error {
 		"/usr/bin/plex2jellyfin-installer",
 	}
 	for _, bin := range binaries {
-		os.Remove(bin)
+		if err := os.Remove(bin); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 	}
 	return nil
 }
@@ -853,17 +643,6 @@ func removeDatabase(m *model) error {
 	os.Remove(dbPath + "-shm")
 
 	return nil
-}
-
-func formatPathList(paths []string) string {
-	if len(paths) == 0 {
-		return ""
-	}
-	quoted := make([]string, len(paths))
-	for i, p := range paths {
-		quoted[i] = fmt.Sprintf(`"%s"`, p)
-	}
-	return strings.Join(quoted, ", ")
 }
 
 func scanFrequencyToString(freq int) string {
@@ -938,13 +717,7 @@ func (m model) runInitialScan() tea.Cmd {
 		if actualUser != "root" && actualUser != "" {
 			plex2jellyfinDir := filepath.Dir(dbPath)
 
-			// Use configured group if set, otherwise fall back to user's primary group
-			group := actualUser
-			if permGroup != "" {
-				group = permGroup
-			}
-
-			ownership := actualUser + ":" + group
+			ownership := actualUser + ":" + permGroup
 			if err := exec.Command("chown", "-R", ownership, plex2jellyfinDir).Run(); err != nil {
 				fmt.Fprintf(os.Stderr, "warning: failed to chown database dir %s: %v\n", plex2jellyfinDir, err)
 			}

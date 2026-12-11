@@ -353,7 +353,7 @@ func (s *PeriodicScanner) scanWatchDirectories() (processed int, errors int) {
 			}
 
 			event := watcher.FileEvent{
-				Type: watcher.EventCreate,
+				Type: watcher.EventScan,
 				Path: path,
 			}
 

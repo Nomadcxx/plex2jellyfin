@@ -80,7 +80,8 @@ export type SettingsSection =
   | 'ai'
   | 'options'
   | 'logging'
-  | 'permissions';
+  | 'permissions'
+  | 'placement';
 
 export type PathKind = 'movies' | 'tv' | 'seeding_movies' | 'seeding_tv';
 
@@ -195,6 +196,39 @@ export type HealthCheckResult = {
   status: string;
   version?: string;
 };
+
+export type PlacementPolicy = 'even_fill' | 'most_free' | 'fill_in_order';
+
+export type PlacementDrive = {
+  device: number;
+  mount: string;
+  total_bytes: number;
+  free_bytes: number;
+  fill_percent: number;
+  roots: Array<{ path: string; kind: 'movies' | 'tv' }>;
+  available: boolean;
+  no_new_content: boolean;
+  over_high_water: boolean;
+  error: string;
+};
+
+export type PlacementChoice = { library: string; reason: string };
+
+export type PlacementDrives = {
+  policy: PlacementPolicy;
+  high_water_percent: number;
+  drives: PlacementDrive[];
+  next: {
+    movie: PlacementChoice | null;
+    movie_error: string;
+    show: PlacementChoice | null;
+    show_error: string;
+  };
+};
+
+export async function getPlacementDrives() {
+  return api.get<PlacementDrives>('/placement/drives');
+}
 
 export async function getHealth() {
   return api.get<HealthCheckResult>('/health');

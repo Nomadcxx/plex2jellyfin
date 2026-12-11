@@ -1,5 +1,6 @@
 bin/
 build/
+dist/
 web/node_modules/
 web/.next/
 docs/

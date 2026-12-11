@@ -106,6 +106,12 @@ func resourceBackoffSchedule(failures int) time.Duration {
 }
 
 func (e *negEntry) backoff() time.Duration {
+	if isDestinationBlocked(e.errMsg) {
+		// ponytail: retry every 30 minutes instead of tracking changes to
+		// destination quality evidence or paths. A target fingerprint could
+		// wake these retries immediately if the delay becomes a problem.
+		return 30 * time.Minute
+	}
 	if e.resourceFailure {
 		return resourceBackoffSchedule(e.failures)
 	}
@@ -356,8 +362,15 @@ func IsKnownCapacityShortfall(errMsg string) bool {
 
 func IsFailureWorthBackoff(errMsg string) bool {
 	return IsDeterministicUnparseable(errMsg) ||
+		isDestinationBlocked(errMsg) ||
 		strings.Contains(strings.ToLower(errMsg), "source is not a regular file") ||
 		IsRetryableResourceFailure(errMsg)
+}
+
+func isDestinationBlocked(errMsg string) bool {
+	return strings.Contains(errMsg, "existing file quality evidence is unavailable") ||
+		strings.Contains(errMsg, "destination already exists:") ||
+		strings.Contains(errMsg, "publish without replacing destination: file exists")
 }
 
 func retryFailureStreak(recentErrors []string) int {

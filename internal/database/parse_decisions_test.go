@@ -1130,3 +1130,18 @@ func TestFindProviderIdentityMovieDuplicatesGroupsDifferentTitles(t *testing.T) 
 	require.NoError(t, err)
 	assert.Empty(t, groups, "historical decisions must not keep a resolved collision active")
 }
+
+func TestUpdateOrganizePersistsPlacementReason(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+
+	id, err := db.InsertDecision(makeDecision())
+	require.NoError(t, err)
+
+	reason := "even_fill: /x 48.0% -> 48.2% (5 eligible)"
+	require.NoError(t, db.UpdateOrganize(id, OrganizeUpdate{TargetPath: "/x/a.mkv", OrganizeOutcome: "success", PlacementReason: reason}))
+
+	got, err := db.GetDecision(id)
+	require.NoError(t, err)
+	assert.Equal(t, reason, got.PlacementReason)
+}

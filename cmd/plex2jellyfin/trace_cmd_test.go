@@ -114,3 +114,17 @@ func TestTraceCmdFiltersAndHandlesFailures(t *testing.T) {
 		t.Errorf("expected empty-result message, got: %s", out.String())
 	}
 }
+
+func TestWriteTraceShowsPlacementReason(t *testing.T) {
+	now := time.Now()
+	var b bytes.Buffer
+	writeTrace(&b, &database.ParseDecision{SourceFilename: "a.mkv", SourcePath: "/in/a.mkv", TargetPath: "/x/a.mkv", TargetAt: &now, PlacementReason: "even_fill: /x 48.0% -> 48.2% (5 eligible)"})
+	if !strings.Contains(b.String(), "  placed     even_fill: /x 48.0% -> 48.2% (5 eligible)") {
+		t.Fatal(b.String())
+	}
+	b.Reset()
+	writeTrace(&b, &database.ParseDecision{SourceFilename: "a.mkv", SourcePath: "/in/a.mkv", TargetPath: "/x/a.mkv", TargetAt: &now})
+	if strings.Contains(b.String(), "placed") {
+		t.Fatalf("empty reason must not print a placed line:\n%s", b.String())
+	}
+}

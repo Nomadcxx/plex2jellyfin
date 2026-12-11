@@ -37,6 +37,7 @@ func TestMigration28AddsRetryMetadataAndPreservesFailures(t *testing.T) {
 		_, err = db.SQL().Exec(`ALTER TABLE parse_decisions DROP COLUMN retry_required_bytes`)
 		require.NoError(t, err)
 	}
+	dropPlacementReasonMigration(t, db)
 	dropMediaFileMoveMigration(t, db)
 	_, err = db.SQL().Exec(`DELETE FROM schema_version WHERE version >= 28`)
 	require.NoError(t, err)

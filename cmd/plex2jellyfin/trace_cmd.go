@@ -113,6 +113,9 @@ func writeTrace(w io.Writer, d *database.ParseDecision) {
 	default:
 		fmt.Fprintln(w, "  moved      (not moved)")
 	}
+	if d.PlacementReason != "" {
+		fmt.Fprintf(w, "  placed     %s\n", d.PlacementReason)
+	}
 
 	switch {
 	case d.JellyfinItemID != "":

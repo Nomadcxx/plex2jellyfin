@@ -11,6 +11,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/Nomadcxx/plex2jellyfin/internal/privilege"
+	setuppkg "github.com/Nomadcxx/plex2jellyfin/internal/setup"
 )
 
 // globalProgram is used to send messages from goroutines
@@ -45,18 +46,7 @@ func newModel(debugMode bool, logFile *os.File) model {
 	// Detect existing installation
 	existingDB, dbPath, _ := detectExistingInstall()
 
-	// Smart permission defaults based on detected media server
-	permUser := ""
-	permGroup := "media"
-	permFileMode := "0664"
-	permDirMode := "0775"
-
-	if mediaServer := detectMediaServer(); mediaServer != nil {
-		permUser = mediaServer.User
-		permGroup = mediaServer.Group
-	} else if mediaGroup := detectMediaGroup(); mediaGroup != "" {
-		permGroup = mediaGroup
-	}
+	permissions := setuppkg.DefaultPermissions()
 
 	m := model{
 		step:             stepWelcome,
@@ -82,10 +72,10 @@ func newModel(debugMode bool, logFile *os.File) model {
 		jellyfinURL:          "http://localhost:8096",
 		aiOllamaURL:          "http://localhost:11434",
 		aiFallbackModelIndex: -1, // no fallback by default
-		permUser:             permUser,
-		permGroup:            permGroup,
-		permFileMode:         permFileMode,
-		permDirMode:          permDirMode,
+		permUser:             permissions.User,
+		permGroup:            permissions.Group,
+		permFileMode:         permissions.FileMode,
+		permDirMode:          permissions.DirMode,
 
 		// Service defaults
 		serviceEnabled:  true,
@@ -157,12 +147,18 @@ func main() {
 	}
 
 	m := newModel(debugMode, logFile)
+	m.packageManaged = packageManagedInstall()
 	ensureTrueColorHint()
 	p := tea.NewProgram(m, tea.WithAltScreen())
 	globalProgram = p
 
-	if _, err := p.Run(); err != nil {
-		fmt.Printf("Error: %v\n", err)
+	final, err := p.Run()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+	if failure := final.(model).taskFailure; failure != "" {
+		fmt.Fprintln(os.Stderr, failure)
 		os.Exit(1)
 	}
 }

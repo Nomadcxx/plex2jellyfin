@@ -3,7 +3,7 @@ package database
 import "database/sql"
 
 // Schema version for migrations
-const currentSchemaVersion = 34
+const currentSchemaVersion = 35
 
 // SQL migration scripts
 var migrations = []migration{
@@ -897,6 +897,13 @@ var migrations = []migration{
 				  )
 				BEGIN SELECT RAISE(ABORT, 'media file move in progress'); END`,
 			`INSERT INTO schema_version (version) VALUES (34)`,
+		},
+	},
+	{
+		version: 35,
+		up: []string{
+			`ALTER TABLE parse_decisions ADD COLUMN placement_reason TEXT`,
+			`INSERT INTO schema_version (version) VALUES (35)`,
 		},
 	},
 }

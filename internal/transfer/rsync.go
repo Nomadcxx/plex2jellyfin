@@ -3,6 +3,7 @@ package transfer
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"os"
@@ -50,10 +51,10 @@ func (r *RsyncTransferer) transfer(src, dst string, opts TransferOptions, remove
 		opts = prepared
 	}
 
-	srcInfo, err := StatWithTimeout(src, 10*time.Second)
+	srcInfo, err := statTransferSource(src)
 	if err != nil {
-		result.Error = fmt.Errorf("%w: %v", ErrSourceNotFound, err)
-		return result, result.Error
+		result.Error = err
+		return result, err
 	}
 	result.BytesTotal = srcInfo.Size()
 
@@ -77,6 +78,13 @@ func (r *RsyncTransferer) transfer(src, dst string, opts TransferOptions, remove
 
 	var lastErr error
 	stagedDst := r.stagingPath(src, dst)
+	if info, err := LstatWithTimeout(stagedDst, 10*time.Second); err == nil && info.IsDir() {
+		result.Error = fmt.Errorf("rsync staging path is a directory: %s", stagedDst)
+		return result, result.Error
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		result.Error = fmt.Errorf("inspect rsync staging path: %w", err)
+		return result, result.Error
+	}
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		result.Attempts = attempt
 
@@ -88,6 +96,10 @@ func (r *RsyncTransferer) transfer(src, dst string, opts TransferOptions, remove
 		if err == nil {
 			if err := publishNoReplace(stagedDst, dst); err != nil {
 				lastErr = fmt.Errorf("publishing completed transfer: %w", err)
+				if errors.Is(err, os.ErrExist) {
+					result.Error = lastErr
+					return result, lastErr
+				}
 			} else {
 				result.Published = true
 				if removeSource {

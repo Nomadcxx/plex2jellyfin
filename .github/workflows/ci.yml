@@ -1,7 +1,10 @@
 name: CI
 
 on:
+  pull_request:
   push:
+    branches:
+      - main
     tags:
       - 'v*'
   workflow_dispatch:
@@ -68,15 +71,53 @@ jobs:
         run: go vet ./...
 
       - name: Tests
-        run: go test ./...
+        run: go test -p 2 ./...
         env:
           # Tests replace HOME with per-test directories; a runner-wide XDG
           # path would override those and make packages share mutable state.
           XDG_CONFIG_HOME: ''
 
+  distribution:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+        working-directory: web
+
+      - name: Build test packages
+        uses: goreleaser/goreleaser-action@v7
+        with:
+          distribution: goreleaser
+          version: '~> v2'
+          args: release --snapshot --clean --skip=archive --parallelism=2
+
+      - name: Debian package lifecycle
+        run: bash scripts/package_smoke_test.sh dist/*_linux_amd64.deb
+
+      - name: Docker build and startup
+        run: |
+          sh docker/entrypoint_test.sh
+          docker compose -f docker-compose.example.yml config --quiet
+          docker build -t plex2jellyfin:ci .
+          docker run --rm --network none plex2jellyfin:ci plex2jellyfin version
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [frontend, go]
+    needs: [frontend, go, distribution]
     permissions:
       contents: write
     runs-on: ubuntu-latest

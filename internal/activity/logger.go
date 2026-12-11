@@ -282,9 +282,11 @@ type JSONLScanner struct {
 
 // NewJSONLScanner creates a new JSONL scanner
 func NewJSONLScanner(r io.Reader) *JSONLScanner {
-	return &JSONLScanner{
-		scanner: bufio.NewScanner(r),
-	}
+	scanner := bufio.NewScanner(r)
+	// ponytail: accept legacy errors larger than 64 KiB. A 1 MiB record
+	// ceiling bounds memory, and larger records would need streaming decoding.
+	scanner.Buffer(nil, 1024*1024)
+	return &JSONLScanner{scanner: scanner}
 }
 
 // Scan advances to the next entry

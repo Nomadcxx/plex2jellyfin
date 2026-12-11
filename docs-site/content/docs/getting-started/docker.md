@@ -5,8 +5,13 @@ description: Run the daemon, dashboard, and CLI in one container image.
 
 One image, three binaries. `plex2jellyfin-daemon` and `plex2jellyfin-web` run together under the container's entrypoint; the `plex2jellyfin` CLI is available inside the same image for one-off commands.
 
+Build the image from the repository checkout.
+
 ```bash
-docker run --rm ghcr.io/nomadcxx/plex2jellyfin:latest plex2jellyfin version
+git clone https://github.com/Nomadcxx/plex2jellyfin.git
+cd plex2jellyfin
+docker build -t plex2jellyfin:local .
+docker run --rm plex2jellyfin:local plex2jellyfin version
 ```
 
 > **Permissions are the #1 source of Docker pain here**
@@ -26,7 +31,7 @@ docker run -d \
   -v /path/to/media:/library \
   -p 127.0.0.1:5522:5522 \
   --restart unless-stopped \
-  ghcr.io/nomadcxx/plex2jellyfin:latest
+  plex2jellyfin:local
 ```
 
 The web process listens on the container network, while this example publishes port `5522` only on host loopback. The Docker-only override bypasses the bind check. Before you set a password, the app permits unauthenticated requests so the setup wizard can create the first password; after setup, protected API routes require a session. Other containers on the same Docker network can also reach the listener during first-run setup, so use a trusted network until you set the password. For remote access, configure the password first and use an SSH tunnel or a trusted TLS proxy.
@@ -101,7 +106,7 @@ docker run -d \
   -v /path/to/media:/library:z \
   -p 127.0.0.1:5522:5522 \
   --restart unless-stopped \
-  ghcr.io/nomadcxx/plex2jellyfin:latest
+  plex2jellyfin:local
 ```
 
 Use `:Z` for `/config` (private to this container) and `:z` for `/watch`/`/library` if those paths are also shared with other containers (e.g. Sonarr, Radarr, Jellyfin itself all mounting the same media root) — `:z` relabels for shared access, `:Z` relabels exclusively to one container and will lock other containers out of that path.
@@ -124,7 +129,7 @@ Either way, verify the mapping with `podman exec plex2jellyfin id` and confirm t
 ```yaml
 services:
   plex2jellyfin:
-    image: ghcr.io/nomadcxx/plex2jellyfin:latest
+    build: .
     container_name: plex2jellyfin
     environment:
       - PUID=1000
@@ -143,18 +148,14 @@ services:
     restart: unless-stopped
 ```
 
-1. Copy the file and edit the volume paths for your host layout:
-
-   ```bash
-   curl -O https://raw.githubusercontent.com/Nomadcxx/plex2jellyfin/main/docker-compose.example.yml
-   ```
+1. In the checkout, edit the volume paths in `docker-compose.example.yml`.
 
 2. Set `PUID`/`PGID` to match the UID/GID your Jellyfin instance runs as (see [above](#puidpgid-and-file-ownership)).
 3. If your Jellyfin also runs in a container with bind mounts whose paths differ from this container's `/library`, add `[[jellyfin.path_mappings]]` entries to `config.toml` so the post-organize feedback loop can correlate Jellyfin items with daemon paths — see [Path mappings](/docs/getting-started/path-mappings) and [Configuration](/docs/reference/configuration#jellyfin-path-mappings).
 4. Bring it up:
 
    ```bash
-   docker compose -f docker-compose.example.yml up -d
+   docker compose -f docker-compose.example.yml up -d --build
    ```
 
 5. Open `http://127.0.0.1:5522/` on the Docker host and finish setup in the browser. On a fresh
@@ -208,7 +209,7 @@ docker run --rm \
   -v ./config:/config \
   -v /path/to/downloads:/watch \
   -v /path/to/media:/library \
-  ghcr.io/nomadcxx/plex2jellyfin:latest \
+  plex2jellyfin:local \
   plex2jellyfin status
 ```
 

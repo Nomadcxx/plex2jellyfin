@@ -27,6 +27,13 @@ function draft(): SetupDraft {
 }
 
 describe('setup draft validation', () => {
+  it('placement step defaults to even_fill and has no errors', () => {
+    const value = hydrateDraft({});
+    expect(value.placement.policy).toBe('even_fill');
+    expect(stepErrors('placement', value, emptyChecks(), 'native')).toEqual([]);
+    expect(hydrateDraft({ placement: { policy: 'fill_in_order' } }).placement.policy).toBe('fill_in_order');
+  });
+
   it('normalizes missing collections and clears container permissions', () => {
     const got = hydrateDraft({ runtime: { permissions: { user: 'jellyfin', group: 'media', file_mode: '0644', dir_mode: '0755' } } }, 'container');
     expect(got.watch.tv).toEqual([]);

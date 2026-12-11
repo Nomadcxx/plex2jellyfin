@@ -65,13 +65,20 @@ type RuntimeDraft struct {
 }
 
 type Draft struct {
-	Watch     WatchDraft    `json:"watch"`
-	Libraries PathsDraft    `json:"libraries"`
-	Sonarr    ServiceDraft  `json:"sonarr"`
-	Radarr    ServiceDraft  `json:"radarr"`
-	Jellyfin  JellyfinDraft `json:"jellyfin"`
-	AI        AIDraft       `json:"ai"`
-	Runtime   RuntimeDraft  `json:"runtime"`
+	Watch     WatchDraft     `json:"watch"`
+	Libraries PathsDraft     `json:"libraries"`
+	Sonarr    ServiceDraft   `json:"sonarr"`
+	Radarr    ServiceDraft   `json:"radarr"`
+	Jellyfin  JellyfinDraft  `json:"jellyfin"`
+	AI        AIDraft        `json:"ai"`
+	Runtime   RuntimeDraft   `json:"runtime"`
+	Placement PlacementDraft `json:"placement"`
+}
+
+// PlacementDraft is the onboarding choice of drive placement policy. The
+// other placement settings are edited on the Placement settings page.
+type PlacementDraft struct {
+	Policy string `json:"policy"`
 }
 
 type FieldError struct {
@@ -141,6 +148,7 @@ func DraftFromConfig(cfg *config.Config) Draft {
 			ScanFrequency: cfg.Daemon.ScanFrequency, DeleteSource: cfg.Options.DeleteSource,
 			VerifyChecksums: cfg.Options.VerifyChecksums, Permissions: cfg.Permissions,
 		},
+		Placement: PlacementDraft{Policy: cfg.Placement.Policy},
 	}
 }
 
@@ -164,6 +172,14 @@ func ValidateDraft(d Draft, runtime RuntimeInfo) []FieldError {
 		SeedingTV: d.Watch.SeedingTV, SeedingMovies: d.Watch.SeedingMovies,
 	}, config.LibrariesConfig{TV: d.Libraries.TV, Movies: d.Libraries.Movies}); err != nil {
 		errs = append(errs, FieldError{Field: "watch", Message: err.Error()})
+	}
+
+	if policy := strings.TrimSpace(d.Placement.Policy); policy != "" {
+		placement := config.DefaultPlacementConfig()
+		placement.Policy = policy
+		if err := placement.Validate(); err != nil {
+			errs = append(errs, FieldError{Field: "placement.policy", Message: "must be even_fill, most_free or fill_in_order"})
+		}
 	}
 
 	if _, err := NormalizeScanFrequency(d.Runtime.ScanFrequency); err != nil {
@@ -245,6 +261,9 @@ func ApplyDraft(current *config.Config, d Draft) *config.Config {
 	next.Options.DeleteSource = d.Runtime.DeleteSource
 	next.Options.VerifyChecksums = d.Runtime.VerifyChecksums
 	next.Permissions = d.Runtime.Permissions
+	if policy := strings.TrimSpace(d.Placement.Policy); policy != "" {
+		next.Placement.Policy = policy
+	}
 
 	next.Sonarr.Enabled = d.Sonarr.Enabled
 	next.Sonarr.URL = strings.TrimRight(strings.TrimSpace(d.Sonarr.URL), "/")

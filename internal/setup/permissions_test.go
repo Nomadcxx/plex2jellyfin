@@ -10,7 +10,7 @@ func TestDefaultPermissions(t *testing.T) {
 	if p.DirMode != "0775" {
 		t.Fatalf("DirMode = %q, want 0775", p.DirMode)
 	}
-	if p.Group == "" {
-		t.Fatal("Group should default to a shared group name")
+	if _, err := p.ResolveGID(); err != nil {
+		t.Fatalf("default group %q does not resolve: %v", p.Group, err)
 	}
 }

@@ -54,6 +54,18 @@ yay -S plex2jellyfin
 
 Installs binaries and systemd units. Finish with the web or CLI setup wizard afterward.
 
+## Debian and RPM packages
+
+Install the package with your package manager. Run `sudo plex2jellyfin-installer` to set up paths and services. Use the package manager to remove Plex2Jellyfin. Removal preserves your configuration and database.
+
+For the first upgrade from v0.1.14 or earlier, download `scripts/upgrade-package.sh` from the new release's source. Run it with the new package so it can record which services are enabled and running before the old package's removal hook runs.
+
+```bash
+sudo bash ./upgrade-package.sh /path/to/new-package.deb
+```
+
+You can pass an RPM to the same helper. For later upgrades, install the newer package with your package manager.
+
 ## Option F — Development (local tree)
 
 ```bash

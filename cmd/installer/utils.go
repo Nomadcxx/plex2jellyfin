@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"os/user"
 	"path/filepath"
 	"strings"
 	"time"
@@ -30,13 +29,26 @@ func detectExistingInstall() (bool, string, time.Time) {
 		return false, "", time.Time{}
 	}
 
-	dbPath := filepath.Join(configDir, "plex2jellyfin", "media.db")
-	info, err := os.Stat(dbPath)
-	if err != nil {
-		return false, "", time.Time{}
+	for _, name := range []string{"media.db", "config.toml"} {
+		path := filepath.Join(configDir, "plex2jellyfin", name)
+		if info, err := os.Stat(path); err == nil {
+			return true, path, info.ModTime()
+		}
 	}
+	return false, "", time.Time{}
+}
 
-	return true, dbPath, info.ModTime()
+func packageManagedInstall() bool {
+	for _, query := range [][]string{
+		{"dpkg-query", "-S", "/usr/bin/plex2jellyfin"},
+		{"rpm", "-q", "plex2jellyfin"},
+		{"pacman", "-Q", "plex2jellyfin"},
+	} {
+		if exec.Command(query[0], query[1:]...).Run() == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // isOllamaInstalled checks if ollama binary exists
@@ -214,60 +226,4 @@ func validatePath(path string) error {
 		return fmt.Errorf("path is not a directory: %s", path)
 	}
 	return nil
-}
-
-type DetectedMediaServer struct {
-	Name  string
-	User  string
-	Group string
-}
-
-func detectMediaServer() *DetectedMediaServer {
-	candidates := []struct {
-		name  string
-		user  string
-		group string
-	}{
-		{"jellyfin", "jellyfin", "jellyfin"},
-		{"plex", "plex", "plex"},
-		{"emby", "emby", "emby"},
-	}
-
-	for _, c := range candidates {
-		if _, err := user.Lookup(c.user); err == nil {
-			return &DetectedMediaServer{Name: c.name, User: c.user, Group: c.group}
-		}
-	}
-	return nil
-}
-
-func detectMediaGroup() string {
-	candidates := []string{"media", "video", "render"}
-	for _, g := range candidates {
-		if _, err := user.LookupGroup(g); err == nil {
-			return g
-		}
-	}
-	return ""
-}
-
-func isUserInGroup(username, groupname string) bool {
-	u, err := user.Lookup(username)
-	if err != nil {
-		return false
-	}
-	gids, err := u.GroupIds()
-	if err != nil {
-		return false
-	}
-	g, err := user.LookupGroup(groupname)
-	if err != nil {
-		return false
-	}
-	for _, gid := range gids {
-		if gid == g.Gid {
-			return true
-		}
-	}
-	return false
 }

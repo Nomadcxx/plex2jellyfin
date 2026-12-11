@@ -52,6 +52,16 @@ func TestCompareSeries_ApostropheNormalized(t *testing.T) {
 	}
 }
 
+func TestCompareSeries_CurlyApostropheMatchesExistingFolder(t *testing.T) {
+	got := CompareSeries(
+		SeriesIdentity{Title: "Where’s Wanda"},
+		SeriesIdentity{Path: "/tv/Where's Wanda? (2024)"},
+	)
+	if got.Verdict != VerdictSame {
+		t.Fatalf("Verdict = %s, want %s: %v", got.Verdict, VerdictSame, got.Reasons)
+	}
+}
+
 func TestCompareSeries_ApostropheNormalizedHistory(t *testing.T) {
 	got := CompareSeries(
 		SeriesIdentity{Title: "History's Greatest Mysteries", Year: 2020, Path: "/tv/History's Greatest Mysteries (2020)"},

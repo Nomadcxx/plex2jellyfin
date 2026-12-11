@@ -2,8 +2,30 @@ package transfer
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 )
+
+func TestFallbackTransfererDoesNotRetryOccupiedDestination(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "source.mkv")
+	dst := filepath.Join(dir, "movie.mkv")
+	if err := os.WriteFile(src, []byte("incoming"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dst, []byte("existing"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	opts := DefaultOptions()
+	opts.SkipHealthCheck = true
+	opts.RetryDelay = 0
+	backends := NewFallbackTransferer(NewNativeTransferer(1024), &mockTransferer{name: "fallback"})
+	result, err := backends.Move(src, dst, opts)
+	if !errors.Is(err, os.ErrExist) || result.Attempts > 1 {
+		t.Fatalf("Move = %+v, %v, want destination collision without retries", result, err)
+	}
+}
 
 // mockTransferer is a test double for Transferer
 type mockTransferer struct {

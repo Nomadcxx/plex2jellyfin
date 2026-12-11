@@ -1,4 +1,8 @@
 #!/bin/sh
 set -e
-systemctl stop plex2jellyfin-web plex2jellyfin-daemon 2>/dev/null || true
-systemctl disable plex2jellyfin-web plex2jellyfin-daemon 2>/dev/null || true
+# dpkg passes "remove"; RPM passes 0 when the last installed copy is erased.
+case "${1:-}" in
+    remove|0)
+        systemctl disable --now plex2jellyfin-web.service plex2jellyfin-daemon.service 2>/dev/null || true
+        ;;
+esac

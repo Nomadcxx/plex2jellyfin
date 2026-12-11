@@ -25,6 +25,43 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestOrganizeMovieReplacesTargetFromUntrackedDownload(t *testing.T) {
+	library := t.TempDir()
+	source := filepath.Join(t.TempDir(), "Street.Fighter.2026.2160p.BluRay.REMUX.mkv")
+	movieDir := filepath.Join(library, "Street Fighter (2026)")
+	target := filepath.Join(movieDir, "Street Fighter (2026).mkv")
+	require.NoError(t, os.MkdirAll(movieDir, 0755))
+	require.NoError(t, os.WriteFile(target, []byte("old"), 0644))
+	require.NoError(t, os.WriteFile(source, []byte("upgraded"), 0644))
+	db, err := database.OpenPath(filepath.Join(t.TempDir(), "media.db"))
+	require.NoError(t, err)
+	defer db.Close()
+	existing := &database.MediaFile{Path: target, NormalizedTitle: "streetfighter", MediaType: "movie", LibraryRoot: library}
+	require.NoError(t, db.UpsertMediaFile(existing))
+	_, err = db.InsertDecision(database.ParseDecision{
+		SourcePath:      "/downloads/Street.Fighter.2026.1080p.WEB-DL.mkv",
+		SourceFilename:  "Street.Fighter.2026.1080p.WEB-DL.mkv",
+		EventAt:         time.Now(),
+		TargetPath:      target,
+		OrganizeOutcome: "success",
+	})
+	require.NoError(t, err)
+	org, err := NewOrganizer([]string{library}, WithDatabase(db), WithBackend(transfer.BackendNative))
+	require.NoError(t, err)
+
+	result, err := org.OrganizeMovie(source, library)
+	require.NoError(t, err)
+	require.True(t, result.Success, "%+v", result)
+	require.NoFileExists(t, source)
+	content, err := os.ReadFile(target)
+	require.NoError(t, err)
+	require.Equal(t, "upgraded", string(content))
+	row, err := db.GetMediaFile(target)
+	require.NoError(t, err)
+	require.NotNil(t, row)
+	require.Equal(t, existing.ID, row.ID)
+}
+
 func TestMain(m *testing.M) {
 	if os.Getenv("P2J_ORGANIZATION_LOCK_HELPER") == "1" {
 		os.Exit(m.Run())

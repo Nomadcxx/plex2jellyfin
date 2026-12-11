@@ -31,6 +31,7 @@ type ParseDecision struct {
 	ExistingMatchMethod  string
 	OrganizeOutcome      string
 	OrganizeError        string
+	PlacementReason      string
 	JellyfinItemID       string
 	JellyfinImdbID       string
 	JellyfinTmdbID       string
@@ -168,6 +169,7 @@ type OrganizeUpdate struct {
 	ExistingMatchMethod string
 	OrganizeOutcome     string
 	OrganizeError       string
+	PlacementReason     string
 }
 
 // OutcomeUpdate carries updated Jellyfin resolution metadata for a decision row.
@@ -277,10 +279,11 @@ func (m *MediaDB) UpdateOrganize(id int64, u OrganizeUpdate) error {
 			target_at = ?,
 			existing_match_method = ?,
 			organize_outcome = ?,
-			organize_error = ?
+			organize_error = ?,
+			placement_reason = ?
 		WHERE id = ?`,
 		nullStr(u.TargetPath), nullStr(u.RetryDestination), u.RetryRequiredBytes, nullTimePtr(u.TargetAt),
-		nullStr(u.ExistingMatchMethod), nullStr(u.OrganizeOutcome), nullStr(u.OrganizeError),
+		nullStr(u.ExistingMatchMethod), nullStr(u.OrganizeOutcome), nullStr(u.OrganizeError), nullStr(u.PlacementReason),
 		id,
 	)
 	if err != nil {
@@ -740,7 +743,7 @@ const decisionColumns = `id, source_path, source_filename, event_at,
 	auto_label, auto_label_at, human_label_override,
 	metadata_state, metadata_error, metadata_check_count, metadata_repair_count,
 	last_metadata_check_at, next_metadata_check_at, last_metadata_repair_at,
-	source_size, source_modified_at`
+	source_size, source_modified_at, placement_reason`
 
 func scanDecision(s scanner) (*ParseDecision, error) {
 	var d ParseDecision
@@ -778,6 +781,7 @@ func scanDecision(s scanner) (*ParseDecision, error) {
 		lastMetadataRepairAt sql.NullTime
 		sourceSize           sql.NullInt64
 		sourceModifiedAt     sql.NullTime
+		placementReason      sql.NullString
 	)
 
 	err := s.Scan(
@@ -791,7 +795,7 @@ func scanDecision(s scanner) (*ParseDecision, error) {
 		&autoLabel, &autoLabelAt, &humanLabelOverride,
 		&metadataState, &metadataError, &metadataCheckCount, &metadataRepairCount,
 		&lastMetadataCheckAt, &nextMetadataCheckAt, &lastMetadataRepairAt,
-		&sourceSize, &sourceModifiedAt,
+		&sourceSize, &sourceModifiedAt, &placementReason,
 	)
 	if err != nil {
 		return nil, err
@@ -825,6 +829,7 @@ func scanDecision(s scanner) (*ParseDecision, error) {
 	d.ExistingMatchMethod = existingMatchMethod.String
 	d.OrganizeOutcome = organizeOutcome.String
 	d.OrganizeError = organizeError.String
+	d.PlacementReason = placementReason.String
 	d.JellyfinItemID = jellyfinItemID.String
 	d.JellyfinImdbID = jellyfinImdbID.String
 	d.JellyfinTmdbID = jellyfinTmdbID.String
