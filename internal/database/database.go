@@ -90,12 +90,8 @@ func enableWAL(db *sql.DB) error {
 	for {
 		// WAL persists for the database. Changing the mode on first open can
 		// return SQLITE_BUSY immediately if another connection is opening it.
-		var mode string
-		err := db.QueryRowContext(ctx, "PRAGMA journal_mode = WAL").Scan(&mode)
+		_, err := db.ExecContext(ctx, "PRAGMA journal_mode = WAL")
 		if err == nil {
-			if mode != "wal" {
-				return fmt.Errorf("SQLite returned journal mode %q", mode)
-			}
 			return nil
 		}
 		var sqliteErr *sqlite.Error
