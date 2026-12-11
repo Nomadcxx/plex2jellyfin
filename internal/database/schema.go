@@ -1,6 +1,10 @@
 package database
 
-import "database/sql"
+import (
+	"context"
+	"database/sql"
+	"fmt"
+)
 
 // Schema version for migrations
 const currentSchemaVersion = 35
@@ -915,41 +919,44 @@ type migration struct {
 
 // applyMigrations applies any pending schema migrations
 func applyMigrations(db *sql.DB) error {
-	// Check current version
-	var currentVersion int
-	err := db.QueryRow("SELECT version FROM schema_version ORDER BY version DESC LIMIT 1").Scan(&currentVersion)
+	ctx := context.Background()
+	conn, err := db.Conn(ctx)
 	if err != nil {
-		// schema_version doesn't exist yet - this is a fresh database
-		currentVersion = 0
+		return err
+	}
+	defer conn.Close()
+
+	// Take SQLite's writer lock before reading the version. Daemon and web
+	// processes can open the same database during startup.
+	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+		return err
+	}
+	defer conn.ExecContext(ctx, "ROLLBACK")
+
+	var hasVersion bool
+	err = conn.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'schema_version')").Scan(&hasVersion)
+	if err != nil {
+		return err
+	}
+	var currentVersion int
+	if hasVersion {
+		err := conn.QueryRowContext(ctx, "SELECT version FROM schema_version ORDER BY version DESC LIMIT 1").Scan(&currentVersion)
+		if err != nil {
+			return fmt.Errorf("read schema version: %w", err)
+		}
 	}
 
-	// Apply migrations in order
 	for _, m := range migrations {
 		if m.version <= currentVersion {
 			continue
 		}
-
-		// Begin transaction for this migration
-		tx, err := db.Begin()
-		if err != nil {
-			return err
-		}
-
-		// Execute all statements in this migration
 		for _, stmt := range m.up {
-			if _, err := tx.Exec(stmt); err != nil {
-				tx.Rollback()
-				return err
+			if _, err := conn.ExecContext(ctx, stmt); err != nil {
+				return fmt.Errorf("migration %d: %w", m.version, err)
 			}
-		}
-
-		// Note: schema_version is updated by the migration's own SQL statements
-		// No need to insert again here - each migration handles its own version insert
-
-		if err := tx.Commit(); err != nil {
-			return err
 		}
 	}
 
-	return nil
+	_, err = conn.ExecContext(ctx, "COMMIT")
+	return err
 }
