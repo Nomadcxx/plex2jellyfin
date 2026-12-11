@@ -10,6 +10,9 @@ import (
 )
 
 func (m model) renderWelcome() string {
+	if m.packageManaged {
+		return "Configure Plex2Jellyfin\n\nPress Enter to open the setup wizard.\nUse your package manager to update or remove Plex2Jellyfin."
+	}
 	var b strings.Builder
 
 	b.WriteString("Select an option:\n\n")
@@ -504,8 +507,8 @@ func (m model) renderPermissions() string {
 	tipStyle := fg(FgMuted)
 	warnStyle := fg(WarningColor)
 
-	if mediaServer := detectMediaServer(); mediaServer != nil {
-		b.WriteString(tipStyle.Render(fmt.Sprintf("  Detected: %s (user/group auto-filled)", mediaServer.Name)))
+	if name := setuppkg.DetectedMediaServerName(); name != "" {
+		b.WriteString(tipStyle.Render(fmt.Sprintf("  Detected: %s (user/group auto-filled)", name)))
 		b.WriteString("\n")
 	}
 
@@ -521,7 +524,7 @@ func (m model) renderPermissions() string {
 
 	actualUser := getActualUser()
 	currentGroup := m.inputs[1].Value()
-	if currentGroup != "" && !isUserInGroup(actualUser, currentGroup) {
+	if currentGroup != "" && !setuppkg.UserInGroup(actualUser, currentGroup) {
 		b.WriteString(warnStyle.Render(fmt.Sprintf("  ⚠ User '%s' is not in group '%s'", actualUser, currentGroup)))
 		b.WriteString("\n")
 		b.WriteString(tipStyle.Render(fmt.Sprintf("  Run: sudo usermod -aG %s %s", currentGroup, actualUser)))
@@ -529,6 +532,28 @@ func (m model) renderPermissions() string {
 	}
 
 	b.WriteString(tipStyle.Render("  📖 Full guide: https://github.com/Nomadcxx/plex2jellyfin/blob/main/docs/permissions.md"))
+
+	return b.String()
+}
+
+func (m model) renderPlacement() string {
+	var b strings.Builder
+
+	b.WriteString(fgBold(Primary).Render("Drive Placement"))
+	b.WriteString("\n\n")
+	b.WriteString(fg(FgMuted).Render("Where new movies and new shows go when you have more than one library drive."))
+	b.WriteString("\n\n")
+
+	for i, option := range placementOptions {
+		prefix := "  "
+		if i == m.placementPolicy {
+			prefix = fg(Primary).Render("▸ ")
+		}
+		b.WriteString(fmt.Sprintf("%s%-16s %s\n", prefix, option.label, fg(FgMuted).Render(option.description)))
+	}
+
+	b.WriteString("\n" + fg(FgMuted).Render(
+		"New episodes always follow their show. Change this later in the web UI under Settings, Placement."))
 
 	return b.String()
 }
@@ -803,17 +828,8 @@ func (m model) renderScanning() string {
 }
 
 func (m model) renderComplete() string {
-	hasCriticalFailure := false
-	for _, task := range m.tasks {
-		if task.status == statusFailed && !task.optional {
-			hasCriticalFailure = true
-			break
-		}
-	}
-
-	if hasCriticalFailure {
-		return fg(ErrorColor).Render(
-			"Installation failed.\nCheck errors above.\n\nPress Enter to exit")
+	if m.taskFailure != "" {
+		return fg(ErrorColor).Render("Installation failed.\n" + m.taskFailure + "\n\nPress Enter to exit")
 	}
 
 	if m.uninstallMode {
@@ -852,7 +868,7 @@ func (m model) renderComplete() string {
 	if m.updateMode {
 		b.WriteString(bold.Render("Update complete"))
 		b.WriteString("\n\n")
-		b.WriteString(muted.Render("Binaries updated and services restarted. Configuration preserved."))
+		b.WriteString(muted.Render("Binaries updated. Previously active services restarted."))
 		b.WriteString("\n\n")
 		b.WriteString(muted.Render("Logs:  ") + cmd.Render("journalctl -u plex2jellyfin-daemon -f") + "\n")
 		b.WriteString(muted.Render("Web:   ") + cmd.Render("http://localhost:5522") + "\n")

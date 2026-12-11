@@ -2,8 +2,11 @@ package main
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
 
 	setuppkg "github.com/Nomadcxx/plex2jellyfin/internal/setup"
 )
@@ -99,5 +102,46 @@ func TestRenderComplete_HidesWebStartWhenUnitNotInstalled(t *testing.T) {
 	}
 	if strings.Contains(out, "The daemon is running and watching") {
 		t.Fatal("must not claim daemon is watching unconditionally")
+	}
+}
+
+var ansiEscape = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+
+func stripANSI(s string) string { return ansiEscape.ReplaceAllString(s, "") }
+
+func TestPlacementStepFollowsPathsAndWritesPolicy(t *testing.T) {
+	m := model{
+		step:           stepPaths,
+		watchFolders:   []WatchFolder{{Type: "tv", Paths: "/watch/tv"}},
+		tvLibraryPaths: "/lib/tv",
+	}
+	next, _ := m.nextStep()
+	got := next.(model)
+	if got.step != stepPlacement {
+		t.Fatalf("step after paths = %v, want stepPlacement", got.step)
+	}
+	if !strings.Contains(stripANSI(got.renderPlacement()), "▸ Even fill") {
+		t.Fatalf("even fill must be preselected:\n%s", stripANSI(got.renderPlacement()))
+	}
+
+	for _, key := range []tea.KeyMsg{{Type: tea.KeyDown}, {Type: tea.KeyDown}} {
+		next, _ = got.handleKeyPress(key)
+		got = next.(model)
+	}
+	if !strings.Contains(stripANSI(got.renderPlacement()), "▸ Fill in order") {
+		t.Fatalf("down twice must select fill in order:\n%s", stripANSI(got.renderPlacement()))
+	}
+	next, _ = got.handleKeyPress(tea.KeyMsg{Type: tea.KeyEnter})
+	got = next.(model)
+	if got.step != stepIntegrationsSonarr {
+		t.Fatalf("step after placement = %v, want stepIntegrationsSonarr", got.step)
+	}
+
+	configStr, err := got.generateConfigString()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(configStr, "[placement]\npolicy = \"fill_in_order\"\n") {
+		t.Fatalf("config missing placement policy:\n%s", configStr)
 	}
 }

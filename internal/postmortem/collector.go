@@ -1,7 +1,6 @@
 package postmortem
 
 import (
-	"bufio"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -823,11 +822,10 @@ func (c Collector) activitySummary() ActivitySummary {
 			continue
 		}
 
-		scanner := bufio.NewScanner(file)
-		scanner.Buffer(make([]byte, 64*1024), 1024*1024)
+		scanner := activity.NewJSONLScanner(file)
 		for scanner.Scan() {
 			var item activity.Entry
-			if err := json.Unmarshal(scanner.Bytes(), &item); err != nil || item.Timestamp.IsZero() {
+			if err := scanner.Entry(&item); err != nil || item.Timestamp.IsZero() {
 				continue
 			}
 			if !c.Since.IsZero() && item.Timestamp.Before(c.Since) {

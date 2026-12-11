@@ -298,11 +298,9 @@ func TestGenerateConfigString_IncludesPluginFields(t *testing.T) {
 	}
 }
 
-// The TUI writes TOML by hand; this guards the silent-field-loss trap by
-// parsing the emitted string through the real config loader.
 func TestGenerateConfigString_RoundTripsThroughConfigLoad(t *testing.T) {
 	m := &model{
-		watchFolders:    []WatchFolder{{Type: "tv", Paths: "/watch/tv"}},
+		watchFolders:    []WatchFolder{{Type: "tv", Paths: "/watch/TV \"Archive\""}},
 		tvLibraryPaths:  "/lib/tv",
 		jellyfinEnabled: true,
 		jellyfinURL:     "http://localhost:8096",
@@ -342,6 +340,9 @@ func TestGenerateConfigString_RoundTripsThroughConfigLoad(t *testing.T) {
 	if cfg.Jellyfin.PluginDaemonURL != "http://192.168.0.10:5522" {
 		t.Errorf("plugin_daemon_url did not round-trip: %q", cfg.Jellyfin.PluginDaemonURL)
 	}
+	if len(cfg.Watch.TV) != 1 || cfg.Watch.TV[0] != m.watchFolders[0].Paths {
+		t.Fatalf("quoted watch path did not round-trip: %q", cfg.Watch.TV)
+	}
 }
 
 func TestStartInstallation_WebUIDisabledSkipsWebTasks(t *testing.T) {
@@ -360,23 +361,16 @@ func TestStartInstallation_WebUIDisabledSkipsWebTasks(t *testing.T) {
 	}
 }
 
-func TestStartInstallation_UpdateModeRefreshesSystemdUnits(t *testing.T) {
-	m := model{
-		updateMode: true,
+func TestPackageManagedInstallerOnlyConfigures(t *testing.T) {
+	m := model{packageManaged: true, existingDBDetected: true}
+	next, _ := m.proceedFromWelcome()
+	configure := next.(model)
+	if configure.step != stepPaths || configure.updateMode || configure.uninstallMode {
+		t.Fatalf("expected setup from the packaged welcome screen, got step %v", configure.step)
 	}
-
-	next, _ := m.startInstallation()
-	got := next.(model)
-
-	found := false
-	for _, task := range got.tasks {
-		if task.name == "Refresh systemd" {
-			found = true
-			break
-		}
-	}
-	if !found {
-		t.Fatalf("expected update mode to refresh installed systemd units, got tasks: %#v", got.tasks)
+	next, _ = configure.startInstallation()
+	if got := strings.Join(taskNames(next.(model).tasks), ", "); got != "Check privileges, Write config" {
+		t.Fatalf("unexpected packaged setup tasks: %s", got)
 	}
 }
 
@@ -400,26 +394,6 @@ func TestBuildWebServiceUnit_AllowsWebToWriteLibraryMounts(t *testing.T) {
 	}
 	if regexp.MustCompile(`(?m)^ProtectHome=`).MatchString(unit) {
 		t.Fatalf("expected ProtectHome to remain unset so config/database writes work, got:\n%s", unit)
-	}
-}
-
-func TestExistingWebServicePortPreservesCustomPort(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "plex2jellyfin-web.service")
-	unit := buildWebServiceUnit("nomadx", "18080")
-	if err := os.WriteFile(path, []byte(unit), 0600); err != nil {
-		t.Fatalf("failed to write test unit: %v", err)
-	}
-
-	if got := existingWebServicePort(path, "5522"); got != "18080" {
-		t.Fatalf("existingWebServicePort = %q, want 18080", got)
-	}
-}
-
-func TestExistingWebServicePortFallsBackWhenMissing(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "missing.service")
-
-	if got := existingWebServicePort(path, "5522"); got != "5522" {
-		t.Fatalf("existingWebServicePort = %q, want fallback 5522", got)
 	}
 }
 

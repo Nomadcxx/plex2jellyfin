@@ -1,6 +1,7 @@
 package transfer
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -64,7 +65,7 @@ func (f *FallbackTransferer) tryAll(src, dst string, opts TransferOptions, isMov
 
 	var lastResult *TransferResult
 	var lastErr error
-	var errors []string
+	var failures []string
 
 	for _, backend := range f.backends {
 		var result *TransferResult
@@ -85,20 +86,23 @@ func (f *FallbackTransferer) tryAll(src, dst string, opts TransferOptions, isMov
 		if result != nil && (result.PendingSourceRemoval != nil || result.Published) {
 			return result, err
 		}
+		if errors.Is(err, os.ErrExist) || errors.Is(err, ErrSourceNotRegular) {
+			return result, err
+		}
 
 		lastResult = result
 		lastErr = err
 		errMsg := fmt.Sprintf("%s: %v", backend.Name(), err)
-		errors = append(errors, errMsg)
+		failures = append(failures, errMsg)
 	}
 
 	if lastResult != nil {
-		lastResult.Error = fmt.Errorf("all backends failed: %s", strings.Join(errors, "; "))
+		lastResult.Error = fmt.Errorf("all backends failed: %s", strings.Join(failures, "; "))
 		return lastResult, lastResult.Error
 	}
 
 	return &TransferResult{
 		Success: false,
-		Error:   fmt.Errorf("all backends failed: %s", strings.Join(errors, "; ")),
+		Error:   fmt.Errorf("all backends failed: %s", strings.Join(failures, "; ")),
 	}, lastErr
 }

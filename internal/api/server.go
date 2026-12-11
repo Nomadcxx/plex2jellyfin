@@ -264,6 +264,8 @@ func (s *Server) apiRouter() *chi.Mux {
 		settingsH := &SettingsHandlers{Cfg: s.cfg, IPC: s.ipc, Mu: &s.configMu}
 		pathsH := &PathsHandlers{Cfg: s.cfg, IPC: s.ipc, Mu: &s.configMu}
 		libsH := &LibrariesHandlers{Cfg: s.cfg, IPC: s.ipc, Mu: &s.configMu}
+		placementH := &PlacementHandlers{Cfg: s.cfg, Mu: &s.configMu}
+		r.Get("/placement/drives", placementH.GetDrives)
 		r.Route("/settings", func(r chi.Router) {
 			r.Get("/{section}", settingsH.Get)
 			r.Put("/{section}", settingsH.Put)

@@ -31,6 +31,23 @@ func TestNewClient_DefaultsAndConfig(t *testing.T) {
 	}
 }
 
+func TestGetSystemInfoSummarizesHTMLUnavailablePage(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, "<!doctype html>"+strings.Repeat("starting", 9_000))
+	}))
+	defer ts.Close()
+
+	_, err := NewClient(Config{URL: ts.URL}).GetSystemInfo()
+	if err == nil || !strings.Contains(err.Error(), "status 503") {
+		t.Fatal("expected an HTTP 503 error")
+	}
+	if len(err.Error()) > 256 {
+		t.Fatalf("error is %d bytes, want a short HTTP 503 error", len(err.Error()))
+	}
+}
+
 func TestGetSystemInfo_MakesExpectedHTTPRequest(t *testing.T) {
 	var gotMethod, gotPath, gotAuth string
 

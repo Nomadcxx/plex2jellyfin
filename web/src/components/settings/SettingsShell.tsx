@@ -9,6 +9,7 @@ import {
   Bot,
   Database,
   FolderOpen,
+  Gauge,
   HardDrive,
   ListChecks,
   LockKeyhole,
@@ -46,6 +47,7 @@ const groups: NavGroup[] = [
     items: [
       { href: '/settings/paths', label: 'Paths', icon: FolderOpen },
       { href: '/settings/libraries', label: 'Libraries', icon: HardDrive },
+      { href: '/settings/placement', label: 'Placement', icon: Gauge },
     ],
   },
   {

@@ -11,6 +11,7 @@ import {
   testSettingsConnection,
 } from '@/lib/api/client';
 import { components } from '@/types/api';
+import { placementKeys } from './usePlacement';
 
 export type RuntimeAISettings = components['schemas']['AISettings'] & {
   endpoint?: string;
@@ -127,6 +128,9 @@ export function useUpdateSettingsSection(section: SettingsSection) {
     mutationFn: (payload: Record<string, unknown>) => putSettingsSection(section, payload),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: settingsKeys.section(section) });
+      if (section === 'placement') {
+        queryClient.invalidateQueries({ queryKey: placementKeys.drives });
+      }
       if (section === 'ai') {
         queryClient.invalidateQueries({ queryKey: settingsKeys.aiSettings });
         queryClient.invalidateQueries({ queryKey: settingsKeys.llmStatus('ollama') });

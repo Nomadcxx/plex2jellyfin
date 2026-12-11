@@ -603,6 +603,30 @@ func TestPeriodicScanner_ReconcileHonorsHandlerRetryBackoff(t *testing.T) {
 	}
 }
 
+func TestPeriodicScannerReconcilesAfterLongActivityEntry(t *testing.T) {
+	activityDir := t.TempDir()
+	watchDir := t.TempDir()
+	now := time.Now()
+	path := filepath.Join(activityDir, "activity-"+now.Format("2006-01-02")+".jsonl")
+	for _, name := range []string{"Clayface.mkv", "Other Movie.mkv"} {
+		source := filepath.Join(watchDir, name)
+		if err := os.WriteFile(source, []byte("media"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		message := "transfer failed"
+		if name == "Clayface.mkv" {
+			message += strings.Repeat("x", 68_000)
+		}
+		writeActivityEntry(t, path, activity.Entry{Timestamp: now, Action: "organize", Source: source, Error: message})
+	}
+	handler := &recordingHandler{}
+	s := &PeriodicScanner{watchPaths: []string{watchDir}, handler: handler, logger: logging.Nop(), activityDir: activityDir}
+	retried, _, err := s.reconcileActivity()
+	if err != nil || retried != 2 {
+		t.Fatalf("reconcileActivity = %d retries, %v, want both entries retried", retried, err)
+	}
+}
+
 // TestPeriodicScanner_ProcessActivityFile_DeterministicSkip verifies that a
 // deterministic failure with unchanged source mtime and recent timestamp is
 // NOT retried — this is the core fix for the log-spam amplification.

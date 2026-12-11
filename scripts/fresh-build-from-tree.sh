@@ -10,9 +10,16 @@ REAL_USER="${PLEX2JELLYFIN_REAL_USER:-$USER}"
 die() { echo "error: $*" >&2; exit 1; }
 [[ -f go.mod && -d cmd/plex2jellyfin ]] || die "run from a plex2jellyfin checkout (go.mod missing)"
 [[ "$MODE" == "cli" || "$MODE" == "web" ]] || die "PLEX2JELLYFIN_SETUP_MODE must be cli or web"
+[[ "$PREFIX" == /* && "$PREFIX" != *[[:cntrl:]]* ]] || die "PLEX2JELLYFIN_PREFIX must be an absolute path"
+PREFIX=$(realpath -ms -- "$PREFIX")
+if dpkg-query -S /usr/bin/plex2jellyfin >/dev/null 2>&1 ||
+   rpm -q plex2jellyfin >/dev/null 2>&1 ||
+   pacman -Q plex2jellyfin >/dev/null 2>&1; then
+  die "update Plex2Jellyfin with your package manager"
+fi
 
 echo "==> frontend deps + build (embedded into plex2jellyfin-web)"
-(cd web && npm install && npm run build)
+(cd web && npm ci && npm run build)
 rm -rf embedded/frontend
 cp -r web/out embedded/frontend
 
@@ -24,13 +31,25 @@ go build -o bin/plex2jellyfin-web ./cmd/plex2jellyfin-web
 go build -o bin/plex2jellyfin-installer ./cmd/installer
 
 echo "==> installing to $PREFIX (sudo)"
+sudo install -d -- "$PREFIX"
 sudo install -m 755 bin/plex2jellyfin bin/plex2jellyfin-daemon bin/plex2jellyfin-web bin/plex2jellyfin-installer "$PREFIX/"
 
 echo "==> systemd units"
+unit_prefix=${PREFIX//\\/\\\\}
+unit_prefix=${unit_prefix//\"/\\\"}
+unit_prefix=${unit_prefix//%/%%}
+# systemd also expands dollar signs in command arguments.
+unit_prefix=${unit_prefix//\$/\$\$}
 for unit in plex2jellyfin-daemon plex2jellyfin-web; do
   tmp="$(mktemp)"
   {
-    cat "systemd/${unit}.service"
+    while IFS= read -r line; do
+      if [[ "$line" == "ExecStart=/usr/bin/$unit"* ]]; then
+        printf 'ExecStart="%s/%s"%s\n' "$unit_prefix" "$unit" "${line#ExecStart=/usr/bin/$unit}"
+      else
+        printf '%s\n' "$line"
+      fi
+    done <"systemd/${unit}.service"
     printf '\n# injected by fresh-build-install\n[Service]\nEnvironment=SUDO_USER=%s\n' "$REAL_USER"
   } >"$tmp"
   sudo install -m 644 "$tmp" "/etc/systemd/system/${unit}.service"

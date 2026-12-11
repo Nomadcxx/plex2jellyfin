@@ -1,7 +1,6 @@
 package scanner
 
 import (
-	"bufio"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -108,7 +107,7 @@ func (s *PeriodicScanner) processActivityFileWithLatest(path string, retryWindow
 	}
 	defer file.Close()
 
-	scanner := bufio.NewScanner(file)
+	scanner := activity.NewJSONLScanner(file)
 	hasRecentOrSuccess := false
 	hasOldFailures := false
 
@@ -121,7 +120,7 @@ func (s *PeriodicScanner) processActivityFileWithLatest(path string, retryWindow
 
 	for scanner.Scan() {
 		var entry activity.Entry
-		if err := json.Unmarshal(scanner.Bytes(), &entry); err != nil {
+		if err := scanner.Entry(&entry); err != nil {
 			continue
 		}
 
@@ -194,10 +193,10 @@ func latestActivityEntries(paths []string) (map[string]activity.Entry, error) {
 		if err != nil {
 			return nil, fmt.Errorf("open activity file %s: %w", filepath.Base(path), err)
 		}
-		scanner := bufio.NewScanner(file)
+		scanner := activity.NewJSONLScanner(file)
 		for scanner.Scan() {
 			var entry activity.Entry
-			if err := json.Unmarshal(scanner.Bytes(), &entry); err != nil || entry.Source == "" {
+			if err := scanner.Entry(&entry); err != nil || entry.Source == "" {
 				continue
 			}
 			previous, ok := latest[entry.Source]
@@ -286,7 +285,7 @@ func (s *PeriodicScanner) retryTransfer(entry activity.Entry) error {
 		logging.F("source", entry.Source))
 
 	event := watcher.FileEvent{
-		Type: watcher.EventCreate,
+		Type: watcher.EventScan,
 		Path: entry.Source,
 	}
 
@@ -301,11 +300,11 @@ func (s *PeriodicScanner) cleanActivityFile(path string, cleanupWindow time.Time
 	}
 
 	var keepEntries []activity.Entry
-	scanner := bufio.NewScanner(file)
+	scanner := activity.NewJSONLScanner(file)
 
 	for scanner.Scan() {
 		var entry activity.Entry
-		if err := json.Unmarshal(scanner.Bytes(), &entry); err != nil {
+		if err := scanner.Entry(&entry); err != nil {
 			continue
 		}
 

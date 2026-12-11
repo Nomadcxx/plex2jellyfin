@@ -1201,7 +1201,7 @@ components:
 
     SetupDraft:
       type: object
-      required: [watch, libraries, sonarr, radarr, jellyfin, ai, runtime]
+      required: [watch, libraries, sonarr, radarr, jellyfin, ai, runtime, placement]
       properties:
         watch:
           $ref: '#/components/schemas/SetupWatchPaths'
@@ -1217,6 +1217,16 @@ components:
           $ref: '#/components/schemas/SetupAI'
         runtime:
           $ref: '#/components/schemas/SetupRuntime'
+        placement:
+          $ref: '#/components/schemas/SetupPlacement'
+
+    SetupPlacement:
+      type: object
+      required: [policy]
+      properties:
+        policy:
+          type: string
+          enum: [even_fill, most_free, fill_in_order]
 
     SetupPaths:
       type: object

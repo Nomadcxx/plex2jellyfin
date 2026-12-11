@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
 	"log"
 	"os"
@@ -41,6 +42,7 @@ type Config struct {
 	AI               AIConfig               `mapstructure:"ai"`
 	API              APIConfig              `mapstructure:"api"`
 	MetadataRecovery MetadataRecoveryConfig `mapstructure:"metadata_recovery" toml:"metadata_recovery"`
+	Placement        PlacementConfig        `mapstructure:"placement"`
 	Password         string                 `mapstructure:"password" secret:"true"`
 	PasswordHash     string                 `mapstructure:"password_hash" secret:"true"`
 	SecureCookies    bool                   `mapstructure:"secure_cookies"`
@@ -312,6 +314,7 @@ func DefaultConfig() *Config {
 			ScanFrequency: "5m",
 			HealthAddr:    ":8686",
 		},
+		Placement: DefaultPlacementConfig(),
 		Options: OptionsConfig{
 			DryRun:          false,
 			VerifyChecksums: false,
@@ -440,6 +443,10 @@ func loadFromPath(configPath string) (*Config, error) {
 	cfg := DefaultConfig()
 	if err := v.Unmarshal(cfg); err != nil {
 		return nil, fmt.Errorf("unable to unmarshal config: %w", err)
+	}
+	if err := cfg.Placement.Validate(); err != nil {
+		fmt.Fprintf(os.Stderr, "config warning: invalid [placement] (%v); using defaults\n", err)
+		cfg.Placement = DefaultPlacementConfig()
 	}
 
 	// Warn on keys in the TOML that the schema doesn't know about. Helps
@@ -623,8 +630,8 @@ movies = %s
 # ============================================================================
 [sonarr]
 enabled = %v
-url = "%s"
-api_key = "%s"
+url = %s
+api_key = %s
 notify_on_import = %v
 
 # ============================================================================
@@ -634,8 +641,8 @@ notify_on_import = %v
 # ============================================================================
 [radarr]
 enabled = %v
-url = "%s"
-api_key = "%s"
+url = %s
+api_key = %s
 notify_on_import = %v
 
 # ============================================================================
@@ -647,9 +654,9 @@ notify_on_import = %v
 # Enable Jellyfin integration for library refresh and playback safety
 enabled = %v
 # Jellyfin server URL (e.g., http://localhost:8096)
-url = "%s"
+url = %s
 # API key from Jellyfin Dashboard > Expert > API Keys
-api_key = "%s"
+api_key = %s
 # Trigger library refresh after organizing files
 notify_on_import = %v
 # Block file moves when media is being actively streamed
@@ -658,14 +665,14 @@ playback_safety = %v
 verify_after_refresh = %v
 # Shared secret for validating incoming webhooks. Jellyfin webhook requests must
 # send this value in the X-Plex2Jellyfin-Webhook-Secret header.
-webhook_secret = "%s"
+webhook_secret = %s
 
 # Plex2Jellyfin Companion Plugin Settings (Phase 3)
 # Enable companion plugin for webhooks and verification
 plugin_enabled = %v
-# Companion plugin shared secret. Use the same value as webhook_secret unless
+# Companion plugin shared secret. Set the same value used for X-Plex2Jellyfin-Webhook-Secret unless
 # the plugin is configured for a separate endpoint that does not call Plex2Jellyfin webhooks.
-plugin_shared_secret = "%s"
+plugin_shared_secret = %s
 # Automatically trigger Jellyfin library scans after organizing
 plugin_auto_scan = %v
 # Run verification on daemon startup
@@ -675,7 +682,7 @@ plugin_verify_interval = %d
 # Base URL Jellyfin's companion plugin calls back to (the plugin appends
 # /api/v1/webhooks/jellyfin). From Jellyfin's point of view, so never
 # localhost when either side is containerized.
-plugin_daemon_url = "%s"
+plugin_daemon_url = %s
 
 # ============================================================================
 # METADATA RECOVERY
@@ -700,8 +707,8 @@ needs_review_after = %d
 # ============================================================================
 [daemon]
 enabled = %v
-scan_frequency = "%s"
-health_addr = "%s"
+scan_frequency = %s
+health_addr = %s
 
 # ============================================================================
 # GENERAL OPTIONS
@@ -722,14 +729,14 @@ delete_source = %v
 # ============================================================================
 [ai]
 enabled = %v
-ollama_endpoint = "%s"
-model = "%s"
-fallback_model = "%s"
+ollama_endpoint = %s
+model = %s
+fallback_model = %s
 confidence_threshold = %.2f
 auto_trigger_threshold = %.2f
 timeout_seconds = %d
 cache_enabled = %v
-cloud_model = "%s"
+cloud_model = %s
 auto_resolve_risky = %v
 max_retries = %d
 hourly_limit = %d
@@ -740,8 +747,8 @@ enhancement_interval_seconds = %d
 # LOGGING
 # ============================================================================
 [logging]
-level = "%s"
-file = "%s"
+level = %s
+file = %s
 max_size_mb = %d
 max_backups = %d
 max_age_days = %d
@@ -764,26 +771,26 @@ allowed_origins = %s
 		formatStringSlice(c.Libraries.TV),
 		formatStringSlice(c.Libraries.Movies),
 		c.Sonarr.Enabled,
-		c.Sonarr.URL,
-		c.Sonarr.APIKey,
+		tomlQuote(c.Sonarr.URL),
+		tomlQuote(c.Sonarr.APIKey),
 		c.Sonarr.NotifyOnImport,
 		c.Radarr.Enabled,
-		c.Radarr.URL,
-		c.Radarr.APIKey,
+		tomlQuote(c.Radarr.URL),
+		tomlQuote(c.Radarr.APIKey),
 		c.Radarr.NotifyOnImport,
 		c.Jellyfin.Enabled,
-		c.Jellyfin.URL,
-		c.Jellyfin.APIKey,
+		tomlQuote(c.Jellyfin.URL),
+		tomlQuote(c.Jellyfin.APIKey),
 		c.Jellyfin.NotifyOnImport,
 		c.Jellyfin.PlaybackSafety,
 		c.Jellyfin.VerifyAfterRefresh,
-		c.Jellyfin.WebhookSecret,
+		tomlQuote(c.Jellyfin.WebhookSecret),
 		c.Jellyfin.PluginEnabled,
-		c.Jellyfin.PluginSharedSecret,
+		tomlQuote(c.Jellyfin.PluginSharedSecret),
 		c.Jellyfin.PluginAutoScan,
 		c.Jellyfin.PluginVerifyOnStartup,
 		c.Jellyfin.PluginVerifyInterval,
-		c.Jellyfin.PluginDaemonURL,
+		tomlQuote(c.Jellyfin.PluginDaemonURL),
 		c.MetadataRecovery.PassiveEnabled,
 		c.MetadataRecovery.RepairEnabled,
 		c.MetadataRecovery.UnknownSeasonRepairEnabled,
@@ -793,27 +800,27 @@ allowed_origins = %s
 		c.MetadataRecovery.RepairCooldownHours,
 		c.MetadataRecovery.NeedsReviewAfter,
 		c.Daemon.Enabled,
-		c.Daemon.ScanFrequency,
-		c.Daemon.HealthAddr,
+		tomlQuote(c.Daemon.ScanFrequency),
+		tomlQuote(c.Daemon.HealthAddr),
 		c.Options.DryRun,
 		c.Options.VerifyChecksums,
 		c.Options.DeleteSource,
 		c.AI.Enabled,
-		c.AI.OllamaEndpoint,
-		c.AI.Model,
-		c.AI.FallbackModel,
+		tomlQuote(c.AI.OllamaEndpoint),
+		tomlQuote(c.AI.Model),
+		tomlQuote(c.AI.FallbackModel),
 		c.AI.ConfidenceThreshold,
 		c.AI.AutoTriggerThreshold,
 		c.AI.TimeoutSeconds,
 		c.AI.CacheEnabled,
-		c.AI.CloudModel,
+		tomlQuote(c.AI.CloudModel),
 		c.AI.AutoResolveRisky,
 		c.AI.MaxRetries,
 		c.AI.HourlyLimit,
 		c.AI.DailyLimit,
 		c.AI.EnhancementIntervalSeconds,
-		c.Logging.Level,
-		c.Logging.File,
+		tomlQuote(c.Logging.Level),
+		tomlQuote(c.Logging.File),
 		c.Logging.MaxSizeMB,
 		c.Logging.MaxBackups,
 		c.Logging.MaxAgeDays,
@@ -821,32 +828,35 @@ allowed_origins = %s
 		formatStringSlice(c.API.AllowedOrigins),
 	)
 
+	base += fmt.Sprintf("\n# ============================================================================\n# DRIVE PLACEMENT\n# Which drive receives new movies and new shows. Existing shows stay put.\n# policy: even_fill (similar fill levels), most_free, or fill_in_order\n# high_water_percent: drives above this get no new movies or shows\n# no_new_content: drive mount points that receive no new movies or shows\n# ============================================================================\n[placement]\npolicy = %s\nhigh_water_percent = %d\ngroup_franchises = %v\nno_new_content = %s\n",
+		tomlQuote(c.Placement.Policy), c.Placement.HighWaterPercent, c.Placement.GroupFranchises, formatStringSlice(c.Placement.NoNewContent))
+
 	for _, mapping := range c.Jellyfin.PathMappings {
-		base += fmt.Sprintf("\n[[jellyfin.path_mappings]]\njellyfin = %q\ndaemon = %q\n", mapping.Jellyfin, mapping.Daemon)
+		base += fmt.Sprintf("\n[[jellyfin.path_mappings]]\njellyfin = %s\ndaemon = %s\n", tomlQuote(mapping.Jellyfin), tomlQuote(mapping.Daemon))
 	}
 
 	// Append permissions if configured
 	if c.Permissions.WantsOwnership() || c.Permissions.WantsMode() {
 		perm := "\n# ============================================================================\n# PERMISSIONS\n# Control ownership and permissions of transferred files\n# ============================================================================\n[permissions]\n"
 		if c.Permissions.User != "" {
-			perm += fmt.Sprintf("user = \"%s\"\n", c.Permissions.User)
+			perm += fmt.Sprintf("user = %s\n", tomlQuote(c.Permissions.User))
 		}
 		if c.Permissions.Group != "" {
-			perm += fmt.Sprintf("group = \"%s\"\n", c.Permissions.Group)
+			perm += fmt.Sprintf("group = %s\n", tomlQuote(c.Permissions.Group))
 		}
 		if c.Permissions.FileMode != "" {
-			perm += fmt.Sprintf("file_mode = \"%s\"\n", c.Permissions.FileMode)
+			perm += fmt.Sprintf("file_mode = %s\n", tomlQuote(c.Permissions.FileMode))
 		}
 		if c.Permissions.DirMode != "" {
-			perm += fmt.Sprintf("dir_mode = \"%s\"\n", c.Permissions.DirMode)
+			perm += fmt.Sprintf("dir_mode = %s\n", tomlQuote(c.Permissions.DirMode))
 		}
 		base += perm
 	}
 
 	// Append Jellystat if configured.
 	if c.Jellystat.Enabled || c.Jellystat.URL != "" {
-		base += fmt.Sprintf("\n# ============================================================================\n# JELLYSTAT INTEGRATION\n# Optional: watch statistics from a Jellystat instance\n# ============================================================================\n[jellystat]\nenabled = %v\nurl = \"%s\"\napi_key = \"%s\"\n",
-			c.Jellystat.Enabled, c.Jellystat.URL, c.Jellystat.APIKey)
+		base += fmt.Sprintf("\n# ============================================================================\n# JELLYSTAT INTEGRATION\n# Optional: watch statistics from a Jellystat instance\n# ============================================================================\n[jellystat]\nenabled = %v\nurl = %s\napi_key = %s\n",
+			c.Jellystat.Enabled, tomlQuote(c.Jellystat.URL), tomlQuote(c.Jellystat.APIKey))
 	}
 
 	// Top-level keys must be emitted before the first [table] header — a bare
@@ -857,7 +867,7 @@ allowed_origins = %s
 	if c.PasswordHash != "" || c.SecureCookies {
 		top := "\n# Web UI authentication (managed via the web UI; delete password_hash to reset)\n"
 		if c.PasswordHash != "" {
-			top += fmt.Sprintf("password_hash = \"%s\"\n", c.PasswordHash)
+			top += fmt.Sprintf("password_hash = %s\n", tomlQuote(c.PasswordHash))
 		}
 		if c.SecureCookies {
 			top += "secure_cookies = true\n"
@@ -884,13 +894,19 @@ func VerifyPassword(password, hash string) bool {
 	return bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) == nil
 }
 
+func tomlQuote(value string) string {
+	// A JSON-encoded string uses escapes accepted by TOML basic strings.
+	quoted, _ := json.Marshal(value)
+	return strings.ReplaceAll(string(quoted), "\x7f", `\u007f`)
+}
+
 func formatStringSlice(s []string) string {
 	if len(s) == 0 {
 		return "[]"
 	}
 	quoted := make([]string, len(s))
 	for i, v := range s {
-		quoted[i] = fmt.Sprintf("%q", v)
+		quoted[i] = tomlQuote(v)
 	}
 	return "[" + strings.Join(quoted, ", ") + "]"
 }

@@ -2,7 +2,6 @@
 set -e
 
 REPO_URL="https://github.com/Nomadcxx/plex2jellyfin.git"
-INSTALL_DIR="/tmp/plex2jellyfin-install-$$"
 
 echo "Plex2Jellyfin Installer"
 echo "===================="
@@ -31,6 +30,8 @@ fi
 
 if command -v git &> /dev/null; then
     echo "Cloning repository..."
+    INSTALL_DIR=$(mktemp -d)
+    trap 'rm -rf -- "$INSTALL_DIR"' EXIT
     git clone --depth 1 "$REPO_URL" "$INSTALL_DIR"
     cd "$INSTALL_DIR"
 else
@@ -45,12 +46,4 @@ echo ""
 echo "Starting interactive installer..."
 echo ""
 
-./installer
-
-EXIT_CODE=$?
-
-if [ -d "/tmp/plex2jellyfin-install-$$" ]; then
-    rm -rf "$INSTALL_DIR"
-fi
-
-exit $EXIT_CODE
+./installer </dev/tty

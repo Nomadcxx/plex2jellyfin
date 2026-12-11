@@ -1,6 +1,6 @@
 services:
   plex2jellyfin:
-    image: ghcr.io/nomadcxx/plex2jellyfin:latest
+    build: .
     container_name: plex2jellyfin
     environment:
       - PUID=1000

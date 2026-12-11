@@ -18,6 +18,7 @@ type installStep int
 const (
 	stepWelcome installStep = iota
 	stepPaths
+	stepPlacement
 	stepIntegrationsSonarr
 	stepIntegrationsRadarr
 	stepIntegrationsJellyfin
@@ -170,6 +171,7 @@ type model struct {
 	serviceEnabled  bool
 	serviceStartNow bool
 	scanFrequency   int // 0=5m, 1=10m, 2=30m, 3=hourly, 4=daily
+	placementPolicy int // index into placementOptions; 0 is the default
 	webEnabled      bool
 	webStartNow     bool
 	webPort         string
@@ -191,7 +193,8 @@ type model struct {
 	existingDBDetected bool
 	existingDBPath     string
 	forceWizard        bool
-	daemonWasRunning   bool
+	packageManaged     bool
+	taskFailure        string
 	keepDatabase       bool
 	keepConfig         bool
 
@@ -215,8 +218,7 @@ type model struct {
 // pluginRunState is shared by pointer across bubbletea model copies so async
 // task goroutines and later Update calls see one source of truth. Do NOT move
 // these onto plain model fields: writes from executeTaskCmd goroutines to
-// value-copied fields are lost (see stopRunningServices/daemonWasRunning for
-// the failure mode this avoids).
+// value-copied fields are lost.
 type pluginRunState struct {
 	loaded        bool   // plugin responded after install/restart
 	listenerReady bool   // selected local callback listener started successfully
@@ -326,6 +328,13 @@ type arrIssuesMsg struct {
 type arrFixMsg struct {
 	fixed int
 	err   error
+}
+
+// Drive placement policies offered during onboarding, default first.
+var placementOptions = []struct{ value, label, description string }{
+	{"even_fill", "Even fill", "Keeps drives at similar fill levels (recommended)."},
+	{"most_free", "Most free space", "Uses the drive with the most free gigabytes."},
+	{"fill_in_order", "Fill in order", "Fills one drive before starting the next."},
 }
 
 // Scan frequency options

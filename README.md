@@ -67,10 +67,12 @@ Open the printed URL, set an admin password, and finish setup in the browser.
 <details>
 <summary><b>Option D - Docker</b></summary>
 
+Clone the repository and edit the volume paths in `docker-compose.example.yml` before starting Compose.
+
 ```yaml
 services:
   plex2jellyfin:
-    image: ghcr.io/nomadcxx/plex2jellyfin:latest
+    build: .
     container_name: plex2jellyfin
     environment:
       - PUID=1000
@@ -87,7 +89,7 @@ services:
 ```
 
 ```bash
-docker compose -f docker-compose.example.yml up -d
+docker compose -f docker-compose.example.yml up -d --build
 ```
 
 The web process listens on the container network, while Compose publishes port `5522` only on host loopback. The Docker-only override bypasses the bind check. Before you set a password, the app permits unauthenticated requests so the setup wizard can create the first password; after setup, protected API routes require a session. Other containers on the Compose network can also reach the listener during first-run setup, so use a trusted network until you set the password. For remote access, configure the password first and use an SSH tunnel or a trusted TLS proxy.
@@ -201,6 +203,8 @@ flowchart TB
 ```
 
 More detail: [architecture](https://nomadcxx.github.io/plex2jellyfin/docs/reference/architecture/).
+
+With several library drives, the daemon places new movies and new shows so drive fill levels even out over time, and keeps every show on one drive. See [how Plex2Jellyfin chooses a drive](https://nomadcxx.github.io/plex2jellyfin/docs/guides/drive-placement/).
 
 ## Naming Rules
 

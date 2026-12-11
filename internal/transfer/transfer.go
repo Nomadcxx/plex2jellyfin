@@ -372,6 +372,17 @@ func prepareSourceRemoval(src string, opts TransferOptions) (TransferOptions, er
 	return opts, nil
 }
 
+func statTransferSource(src string) (os.FileInfo, error) {
+	info, err := StatWithTimeout(src, 10*time.Second)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrSourceNotFound, err)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: %s", ErrSourceNotRegular, src)
+	}
+	return info, nil
+}
+
 // RenameMove atomically moves a tracked source on one filesystem without
 // overwriting a destination or accidentally moving a replacement at src.
 func RenameMove(src, dst string, opts TransferOptions) (*TransferResult, error) {

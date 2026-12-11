@@ -149,6 +149,14 @@ plex2jellyfin daemon reload   # picks up config without dropping in-flight watch
 sudo systemctl restart plex2jellyfin-daemon
 ```
 
+### Why did my file go to drive X?
+
+```bash
+plex2jellyfin trace "Some.Movie.2024"
+```
+
+The `placed` line shows the placement policy and the drive fill numbers behind the choice. New episodes always follow their show's drive, and replacements of a movie you already have go back to its existing folder. Under the default even-fill policy, fuller drives get nothing new until the others catch up. See [How Plex2Jellyfin chooses a drive](/docs/guides/drive-placement).
+
 ## Database
 
 ### Corrupted or inconsistent database

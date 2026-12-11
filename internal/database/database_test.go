@@ -109,6 +109,37 @@ func TestDatabaseOpenClose(t *testing.T) {
 	}
 }
 
+func TestOpenPathMigratesOnceWithConcurrentOpeners(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "shared.db")
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for range 2 {
+		go func() {
+			<-start
+			db, err := OpenPath(path)
+			if err != nil {
+				results <- err
+				return
+			}
+			var version int
+			err = db.SQL().QueryRow("SELECT MAX(version) FROM schema_version").Scan(&version)
+			if err == nil && version != currentSchemaVersion {
+				err = fmt.Errorf("schema version = %d, want %d", version, currentSchemaVersion)
+			}
+			if closeErr := db.Close(); err == nil {
+				err = closeErr
+			}
+			results <- err
+		}()
+	}
+	close(start)
+	for range 2 {
+		if err := <-results; err != nil {
+			t.Error(err)
+		}
+	}
+}
+
 func TestSeriesUpsert(t *testing.T) {
 	db := setupTestDB(t)
 	defer db.Close()

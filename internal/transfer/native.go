@@ -2,6 +2,7 @@ package transfer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -76,10 +77,10 @@ func (n *NativeTransferer) Copy(src, dst string, opts TransferOptions) (*Transfe
 	result := &TransferResult{Attempts: 0}
 	startTime := time.Now()
 
-	srcInfo, err := StatWithTimeout(src, 10*time.Second)
+	srcInfo, err := statTransferSource(src)
 	if err != nil {
-		result.Error = fmt.Errorf("%w: %v", ErrSourceNotFound, err)
-		return result, result.Error
+		result.Error = err
+		return result, err
 	}
 	result.BytesTotal = srcInfo.Size()
 
@@ -115,6 +116,10 @@ func (n *NativeTransferer) Copy(src, dst string, opts TransferOptions) (*Transfe
 		}
 
 		lastErr = err
+		if errors.Is(err, os.ErrExist) {
+			result.Error = err
+			return result, err
+		}
 
 		if attempt < maxAttempts {
 			time.Sleep(opts.RetryDelay)

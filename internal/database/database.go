@@ -1,16 +1,22 @@
 package database
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/Nomadcxx/plex2jellyfin/internal/paths"
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 )
+
+const sqliteBusyTimeout = 30 * time.Second
 
 // MediaDB is the main database handle for Plex2Jellyfin media tracking
 type MediaDB struct {
@@ -35,17 +41,15 @@ func OpenPath(path string) (*MediaDB, error) {
 		return nil, fmt.Errorf("failed to create database directory: %w", err)
 	}
 
-	// Open with WAL mode and a real modernc.org/sqlite busy timeout so a
-	// manual CLI scan can coexist with daemon housekeeping/scheduler writes.
+	// Use a per-connection busy timeout so CLI and background writes can coexist.
 	db, err := sql.Open("sqlite", sqliteDSN(path))
 	if err != nil {
 		return nil, fmt.Errorf("failed to open database: %w", err)
 	}
 
-	// Test connection
-	if err := db.Ping(); err != nil {
+	if err := enableWAL(db); err != nil {
 		db.Close()
-		return nil, fmt.Errorf("failed to ping database: %w", err)
+		return nil, fmt.Errorf("enable database WAL: %w", err)
 	}
 
 	mdb := &MediaDB{
@@ -76,9 +80,30 @@ func chownDBArtifacts(path string) error {
 
 func sqliteDSN(path string) string {
 	values := url.Values{}
-	values.Add("_pragma", "busy_timeout(30000)")
-	values.Add("_pragma", "journal_mode(WAL)")
+	values.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", sqliteBusyTimeout.Milliseconds()))
 	return path + "?" + values.Encode()
+}
+
+func enableWAL(db *sql.DB) error {
+	ctx, cancel := context.WithTimeout(context.Background(), sqliteBusyTimeout)
+	defer cancel()
+	for {
+		// WAL persists for the database. Changing the mode on first open can
+		// return SQLITE_BUSY immediately if another connection is opening it.
+		_, err := db.ExecContext(ctx, "PRAGMA journal_mode = WAL")
+		if err == nil {
+			return nil
+		}
+		var sqliteErr *sqlite.Error
+		if !errors.As(err, &sqliteErr) || sqliteErr.Code()&0xff != sqlite3.SQLITE_BUSY {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return errors.Join(err, ctx.Err())
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
 }
 
 // Close closes the database connection

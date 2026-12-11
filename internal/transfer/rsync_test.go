@@ -3,12 +3,36 @@ package transfer
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"testing"
 )
+
+func TestRsyncRejectsMediaNamedDirectory(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "release.mkv")
+	dst := filepath.Join(dir, "movie.mkv")
+	if err := os.Mkdir(src, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "video.mkv"), []byte("video"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	opts := DefaultOptions()
+	opts.SkipHealthCheck = true
+	opts.RetryAttempts = 0
+	// Validation must happen before launching a subprocess.
+	result, err := NewRsyncTransferer("").Move(src, dst, opts)
+	if !errors.Is(err, ErrSourceNotRegular) || result.Attempts != 0 {
+		t.Fatalf("Move = %+v, %v, want rejection before transfer", result, err)
+	}
+	if _, err := os.Lstat(dst); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("invalid source produced a destination: %v", err)
+	}
+}
 
 func TestRsyncCopyReportsVerifiedChecksum(t *testing.T) {
 	rsPath, err := exec.LookPath("rsync")

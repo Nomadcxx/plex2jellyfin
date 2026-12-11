@@ -162,6 +162,17 @@ Passive recovery checks Jellyfin for metadata that arrives after import. Active 
 | `scan_frequency` | string | `"5m"` | Convergence re-scan interval (Go duration, e.g. `"5m"`, `"1h"`). |
 | `health_addr` | string | `":8686"` | Daemon health HTTP bind address. |
 
+## `[placement]`
+
+Which drive receives new movies and new shows. New episodes of an existing show always go to that show's drive, and known movies keep their existing folder. When the section is absent, the defaults below apply. An invalid section logs a warning on load and falls back to the defaults. See [How Plex2Jellyfin chooses a drive](/docs/guides/drive-placement).
+
+| Key | Type | Default | Description |
+|---|---|---|---|
+| `policy` | string | `"even_fill"` | `even_fill` picks the drive with the lowest fill % after the file lands. `most_free` picks the drive with the most free bytes. `fill_in_order` picks the first drive (in library order) that stays under the high-water mark. |
+| `high_water_percent` | int | `92` | Drives whose fill would go above this (50–99) get no new movies or shows. |
+| `group_franchises` | bool | `true` | Put a new movie next to related films when that drive is within 10 points of the policy's choice and under the high-water mark. |
+| `no_new_content` | string[] | `[]` | Absolute paths (drive mount points or library roots) that receive no new movies or shows. Existing shows on them still get new episodes. |
+
 ## `[options]`
 
 | Key | Type | Default | Description |

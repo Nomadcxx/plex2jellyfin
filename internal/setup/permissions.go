@@ -11,7 +11,6 @@ import (
 // owns), shared group for Sonarr/Radarr/Jellyfin, group-writable modes.
 func DefaultPermissions() config.PermissionsConfig {
 	p := config.PermissionsConfig{
-		Group:    "media",
 		FileMode: "0664",
 		DirMode:  "0775",
 	}
@@ -20,9 +19,7 @@ func DefaultPermissions() config.PermissionsConfig {
 		p.Group = ms.Group
 		return p
 	}
-	if g := detectMediaGroup(); g != "" {
-		p.Group = g
-	}
+	p.Group = detectMediaGroup()
 	return p
 }
 
@@ -74,7 +71,11 @@ func detectMediaServer() *detectedMediaServer {
 		{Name: "plex", User: "plex", Group: "plex"},
 		{Name: "emby", User: "emby", Group: "emby"},
 	} {
-		if _, err := user.Lookup(c.User); err == nil {
+		if account, err := user.Lookup(c.User); err == nil {
+			c.Group = account.Gid
+			if group, err := user.LookupGroupId(account.Gid); err == nil {
+				c.Group = group.Name
+			}
 			return &c
 		}
 	}

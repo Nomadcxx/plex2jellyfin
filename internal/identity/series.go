@@ -100,9 +100,11 @@ func stripYear(s string) string {
 
 func titleTokens(title string) []string {
 	title = stripYear(title)
-	title = strings.ReplaceAll(title, "'", "")
 	var b strings.Builder
 	for _, r := range strings.ToLower(title) {
+		if r == '\'' || r == '’' {
+			continue
+		}
 		if unicode.IsLetter(r) || unicode.IsDigit(r) {
 			b.WriteRune(r)
 			continue

@@ -355,3 +355,41 @@ func fieldErrors(errs []FieldError) string {
 	}
 	return strings.Join(fields, ",")
 }
+
+func TestApplyDraftSetsPlacementPolicyKeepsOtherFields(t *testing.T) {
+	current := config.DefaultConfig()
+	current.Placement = config.PlacementConfig{Policy: "even_fill", HighWaterPercent: 88, GroupFranchises: false, NoNewContent: []string{"/mnt/S8"}}
+	draft := validDraft([]string{"/watch/tv"}, []string{"/library/tv"}, nil, nil)
+	draft.Placement = PlacementDraft{Policy: "fill_in_order"}
+
+	got := ApplyDraft(current, draft)
+	want := config.PlacementConfig{Policy: "fill_in_order", HighWaterPercent: 88, GroupFranchises: false, NoNewContent: []string{"/mnt/S8"}}
+	if got.Placement.Policy != want.Policy || got.Placement.HighWaterPercent != 88 || got.Placement.GroupFranchises || len(got.Placement.NoNewContent) != 1 {
+		t.Fatalf("placement = %+v", got.Placement)
+	}
+}
+
+func TestApplyDraftEmptyPlacementPolicyKeepsCurrent(t *testing.T) {
+	current := config.DefaultConfig()
+	current.Placement.Policy = "most_free"
+	got := ApplyDraft(current, validDraft([]string{"/watch/tv"}, []string{"/library/tv"}, nil, nil))
+	if got.Placement.Policy != "most_free" {
+		t.Fatalf("policy = %q", got.Placement.Policy)
+	}
+}
+
+func TestDraftFromConfigCopiesPlacementPolicy(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Placement.Policy = "most_free"
+	if got := DraftFromConfig(cfg).Placement.Policy; got != "most_free" {
+		t.Fatalf("policy = %q", got)
+	}
+}
+
+func TestValidateDraftRejectsUnknownPlacementPolicy(t *testing.T) {
+	draft := validDraft([]string{"/watch/tv"}, []string{"/library/tv"}, nil, nil)
+	draft.Placement.Policy = "random"
+	if joined := fieldErrors(ValidateDraft(draft, RuntimeInfo{Kind: RuntimeContainer})); !strings.Contains(joined, "placement.policy") {
+		t.Fatalf("missing placement.policy validation: %s", joined)
+	}
+}
