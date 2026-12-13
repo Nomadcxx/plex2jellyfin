@@ -44,6 +44,7 @@ func TestConsolidator_GenerateAllPlans_ExcludesMovies(t *testing.T) {
 	}
 
 	for _, conflict := range conflicts {
+		writeConflictVideos(t, filepath.Dir(tempDir), conflict.locations)
 		_, err := db.DB().Exec(`
 			INSERT INTO conflicts (media_type, title, title_normalized, year, locations, created_at)
 			VALUES (?, ?, ?, ?, ?, datetime('now'))
@@ -100,6 +101,7 @@ func TestConsolidator_GenerateAllPlans_AllSeries(t *testing.T) {
 	}
 
 	for _, conflict := range conflicts {
+		writeConflictVideos(t, filepath.Dir(tempDir), conflict.locations)
 		_, err := db.DB().Exec(`
 			INSERT INTO conflicts (media_type, title, title_normalized, year, locations, created_at)
 			VALUES (?, ?, ?, ?, ?, datetime('now'))
@@ -149,6 +151,7 @@ func TestConsolidator_GenerateAllPlans_AllMovies(t *testing.T) {
 	}
 
 	for _, conflict := range conflicts {
+		writeConflictVideos(t, filepath.Dir(tempDir), conflict.locations)
 		_, err := db.DB().Exec(`
 			INSERT INTO conflicts (media_type, title, title_normalized, year, locations, created_at)
 			VALUES (?, ?, ?, ?, ?, datetime('now'))
@@ -174,6 +177,20 @@ func TestConsolidator_GenerateAllPlans_AllMovies(t *testing.T) {
 
 	if c.stats.ConflictsFound != 5 {
 		t.Errorf("Expected 5 conflicts found, got %d", c.stats.ConflictsFound)
+	}
+}
+
+func writeConflictVideos(t *testing.T, root string, locations []string) {
+	t.Helper()
+	for i, relative := range locations {
+		dir := filepath.Join(root, strings.TrimPrefix(relative, "/"))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "video.mkv"), []byte("video"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		locations[i] = dir
 	}
 }
 
