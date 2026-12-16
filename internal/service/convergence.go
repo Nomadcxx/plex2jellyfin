@@ -162,5 +162,5 @@ func (s *CleanupService) ResolveDuplicateGroup(group *DuplicateGroup) (deleted i
 	if group.BestFileID == 0 {
 		return 0, 0, fmt.Errorf("group %s has no best file", group.ID)
 	}
-	return s.DeleteDuplicateFiles(group.ID, group.BestFileID)
+	return s.deleteDuplicates(group.ID, group.BestFileID, group.Files)
 }
