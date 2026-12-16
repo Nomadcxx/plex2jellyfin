@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/Nomadcxx/plex2jellyfin/internal/database"
+	"github.com/Nomadcxx/plex2jellyfin/internal/fileidentity"
 	"github.com/Nomadcxx/plex2jellyfin/internal/video"
 )
 
@@ -35,6 +36,7 @@ type MediaFile struct {
 	Resolution   string
 	SourceType   string
 	QualityScore int
+	identity     string
 }
 
 // ScatteredItem represents media scattered across multiple locations
@@ -105,7 +107,9 @@ func (s *CleanupService) AnalyzeDuplicates() (*DuplicateAnalysis, error) {
 		}
 
 		for i, f := range files {
+			identity, _ := fileidentity.FromLstat(f.Path)
 			group.Files[i] = MediaFile{
+				identity:     identity,
 				ID:           f.ID,
 				Path:         f.Path,
 				Size:         f.Size,
@@ -152,7 +156,9 @@ func (s *CleanupService) AnalyzeDuplicates() (*DuplicateAnalysis, error) {
 		}
 
 		for i, f := range files {
+			identity, _ := fileidentity.FromLstat(f.Path)
 			group.Files[i] = MediaFile{
+				identity:     identity,
 				ID:           f.ID,
 				Path:         f.Path,
 				Size:         f.Size,
@@ -183,8 +189,8 @@ func (s *CleanupService) pruneMissingMediaFiles(files []*database.MediaFile) ([]
 			continue
 		}
 
-		info, err := os.Stat(file.Path)
-		if err == nil && !info.IsDir() {
+		info, err := os.Lstat(file.Path)
+		if err == nil && info.Mode().IsRegular() {
 			existing = append(existing, file)
 			continue
 		}
@@ -197,12 +203,7 @@ func (s *CleanupService) pruneMissingMediaFiles(files []*database.MediaFile) ([]
 			}
 			continue
 		}
-		if os.IsNotExist(err) {
-			// Its library root is offline: keep the row, but never offer an
-			// unreachable copy in a duplicate plan.
-			continue
-		}
-		existing = append(existing, file)
+		// Unverified rows stay in the inventory but cannot serve as keepers.
 	}
 	return existing, nil
 }

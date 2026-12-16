@@ -1782,11 +1782,10 @@ func (e *Engine) execConsolidateDuplicate(ctx context.Context, t *database.House
 	}
 
 	deleted, reclaimed, derr := e.cleanup.ResolveDuplicateGroup(group)
-	if derr != nil {
-		return fmt.Errorf("resolve duplicate group: %w", derr)
-	}
 	// Audit: emit one log line per deleted file path so future
-	// post-mortems can answer "what did housekeeping touch?".
+	// post-mortems can answer "what did housekeeping touch?". Copies are
+	// removed in group order and resolution stops at the first failure, so
+	// the first `deleted` non-keepers are exactly the files that are gone.
 	keptPath := ""
 	for _, f := range group.Files {
 		if f.ID == group.BestFileID {
@@ -1794,12 +1793,20 @@ func (e *Engine) execConsolidateDuplicate(ctx context.Context, t *database.House
 			break
 		}
 	}
+	logged := 0
 	for _, f := range group.Files {
+		if logged == deleted {
+			break
+		}
 		if f.ID == group.BestFileID {
 			continue
 		}
+		logged++
 		e.logf("info", "duplicate-deleted task=%d kind=%s group=%s file_id=%d size=%d path=%q kept_id=%d kept_path=%q",
 			t.ID, t.Kind, group.ID, f.ID, f.Size, f.Path, group.BestFileID, keptPath)
+	}
+	if derr != nil {
+		return fmt.Errorf("resolve duplicate group: %w", derr)
 	}
 	e.logf("info", "duplicate-resolved id=%d kind=%s title=%q deleted=%d reclaimed=%d",
 		t.ID, t.Kind, title, deleted, reclaimed)

@@ -688,3 +688,61 @@ func TestAnalyzeScattered_FiltersMissingConflictLocations(t *testing.T) {
 		t.Fatalf("FilesToMove = %d, want 1", item.FilesToMove)
 	}
 }
+
+func TestDuplicateKeeperMustSurvive(t *testing.T) {
+	db := setupTestDB(t)
+	defer db.Close()
+	svc := NewCleanupService(db)
+	dir := t.TempDir()
+	live := filepath.Join(dir, "live.mkv")
+	keeper := filepath.Join(dir, "better.mkv")
+	add := func(path string, score int) {
+		t.Helper()
+		if err := db.UpsertMediaFile(&database.MediaFile{Path: path, NormalizedTitle: "keeper", Year: intPtr(2026), MediaType: "movie", Size: 5, QualityScore: score}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(path string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte("video"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(live)
+	add(live, 42)
+	add(filepath.Join(live, "stale.mkv"), 99)
+	a, err := svc.AnalyzeDuplicates()
+	if err != nil || len(a.Groups) != 0 {
+		t.Fatalf("ENOTDIR keeper admitted: %v %v", a, err)
+	}
+	write(keeper)
+	add(keeper, 84)
+	group := func() DuplicateGroup {
+		a, err := svc.AnalyzeDuplicates()
+		if err != nil || len(a.Groups) != 1 {
+			t.Fatalf("missing group: %v %v", a, err)
+		}
+		return a.Groups[0]
+	}
+	g := group()
+	if _, _, err := svc.DeleteDuplicateFiles(g.ID, -1); err == nil {
+		t.Fatal("accepted unknown keeper")
+	}
+	if err := os.Rename(keeper, keeper+".old"); err != nil {
+		t.Fatal(err)
+	}
+	write(keeper)
+	if _, _, err := svc.ResolveDuplicateGroup(&g); err == nil {
+		t.Fatal("accepted replaced keeper")
+	}
+	if _, err := os.Stat(live); err != nil {
+		t.Fatal(err)
+	}
+	g = group()
+	if n, _, err := svc.ResolveDuplicateGroup(&g); err != nil || n != 1 {
+		t.Fatalf("valid group: %d %v", n, err)
+	}
+	if _, err := os.Stat(keeper); err != nil {
+		t.Fatal(err)
+	}
+}
