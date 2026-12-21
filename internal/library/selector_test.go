@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/Nomadcxx/plex2jellyfin/internal/database"
-	"github.com/Nomadcxx/plex2jellyfin/internal/sonarr"
 )
 
 func TestSelectTVShowLibrary_PreferExistingShow(t *testing.T) {
@@ -224,18 +223,12 @@ func TestSelectTVShowLibrarySonarrPathMustBeWithinLibraryRoot(t *testing.T) {
 		}
 	}
 
-	cache := &SeriesCache{
-		series: map[string]*sonarr.Series{
-			normalizeTitle("Boundary Show"): {
-				Title: "Boundary Show",
-				Year:  2022,
-				Path:  filepath.Join(sonarrRoot, "Boundary Show (2022)"),
-			},
-		},
-		expiry: time.Now().Add(time.Hour),
-	}
 	selector := NewSelectorWithConfig(SelectorConfig{Libraries: []string{prefixRoot, sonarrRoot}})
-	selector.cache = cache
+	selector.shows = NewFolderIndex(staticFolders(ArrFolder{
+		Title: "Boundary Show",
+		Year:  2022,
+		Path:  filepath.Join(sonarrRoot, "Boundary Show (2022)"),
+	}), time.Hour)
 
 	selection, err := selector.SelectTVShowLibrary("Boundary Show", "2022", 1)
 	if err != nil {
@@ -707,5 +700,79 @@ func TestPreviewPlacementSingleLibraryUsesStat(t *testing.T) {
 	got, err := sel.PreviewPlacement(5 * GiB)
 	if err != nil || got.Library != "/not/mounted" || got.Available != 500*GiB {
 		t.Fatalf("got %+v %v", got, err)
+	}
+}
+
+// expectedRoots returns two library roots where the placement policy prefers
+// the first (10% full) over the second (90% full).
+func expectedRoots(t *testing.T) ([]string, map[string]Drive, Placement) {
+	t.Helper()
+	roots, drives := policyRoots(t, 10, 90)
+	return roots, drives, Placement{Policy: PolicyEvenFill, HighWaterPercent: 95}
+}
+
+func TestSelectTVShowLibraryPlacesNewShowWhereSonarrExpects(t *testing.T) {
+	roots, drives, p := expectedRoots(t)
+	selector := policySelector(roots, drives, p)
+	if got, err := selector.SelectTVShowLibrary("Silo", "", MiB); err != nil || got.Library != roots[0] {
+		t.Fatalf("without Sonarr the policy should pick %s: %+v %v", roots[0], got, err)
+	}
+
+	selector.shows = NewFolderIndex(staticFolders(ArrFolder{Title: "Silo", Year: 2023, Path: filepath.Join(roots[1], "Silo (2023)")}), time.Hour)
+	got, err := selector.SelectTVShowLibrary("Silo", "", MiB)
+	if err != nil || got.Library != roots[1] || !strings.HasPrefix(got.Reason, "Sonarr series folder:") {
+		t.Fatalf("got %+v %v, want Sonarr's library %s", got, err, roots[1])
+	}
+	if dir := selector.ExpectedShowDir(roots[1], "Silo", ""); dir != filepath.Join(roots[1], "Silo (2023)") {
+		t.Fatalf("ExpectedShowDir = %q", dir)
+	}
+	if dir := selector.ExpectedShowDir(roots[0], "Silo", ""); dir != "" {
+		t.Fatalf("ExpectedShowDir for another library = %q, want none", dir)
+	}
+}
+
+func TestSelectTVShowLibraryIgnoresSonarrFolderOutsideTheLibraries(t *testing.T) {
+	roots, drives, p := expectedRoots(t)
+	selector := policySelector(roots, drives, p)
+	selector.shows = NewFolderIndex(staticFolders(
+		ArrFolder{Title: "Nested", Year: 2020, Path: filepath.Join(roots[1], "extra", "Nested (2020)")},
+		ArrFolder{Title: "Elsewhere", Year: 2020, Path: filepath.Join(t.TempDir(), "Elsewhere (2020)")},
+	), time.Hour)
+	for _, title := range []string{"Nested", "Elsewhere"} {
+		got, err := selector.SelectTVShowLibrary(title, "", MiB)
+		if err != nil || got.Library != roots[0] || strings.HasPrefix(got.Reason, "Sonarr") {
+			t.Fatalf("%s: got %+v %v, want the policy's %s", title, got, err, roots[0])
+		}
+		if dir := selector.ExpectedShowDir(roots[1], title, ""); dir != "" {
+			t.Fatalf("%s: ExpectedShowDir = %q, want none", title, dir)
+		}
+	}
+}
+
+func TestSelectTVShowLibraryHoldsWhenSonarrLibraryIsFull(t *testing.T) {
+	roots, drives, p := expectedRoots(t)
+	drives[roots[1]] = Drive{Total: 1000 * GiB, Free: MiB}
+	selector := policySelector(roots, drives, p)
+	selector.shows = NewFolderIndex(staticFolders(ArrFolder{Title: "Silo", Year: 2023, Path: filepath.Join(roots[1], "Silo (2023)")}), time.Hour)
+	_, err := selector.SelectTVShowLibrary("Silo", "", GiB)
+	var full *InsufficientSpaceError
+	if !errors.As(err, &full) || full.DestinationPath() != roots[1] {
+		t.Fatalf("got %v, want insufficient space in Sonarr's library %s", err, roots[1])
+	}
+}
+
+func TestSelectMovieLibraryPlacesNewMovieWhereRadarrExpects(t *testing.T) {
+	roots, drives, p := expectedRoots(t)
+	selector := policySelector(roots, drives, p)
+	selector.movies = NewFolderIndex(staticFolders(ArrFolder{Title: "New Film", Year: 2024, Path: filepath.Join(roots[1], "New Film (2024) {tmdb-1}")}), time.Hour)
+	got, err := selector.SelectMovieLibrary("New Film", "2024", MiB)
+	if err != nil || got.Library != roots[1] || !strings.HasPrefix(got.Reason, "Radarr movie folder:") {
+		t.Fatalf("got %+v %v, want Radarr's library %s", got, err, roots[1])
+	}
+	if dir := selector.ExpectedMovieDir(roots[1], "New Film", "2024"); dir != filepath.Join(roots[1], "New Film (2024) {tmdb-1}") {
+		t.Fatalf("ExpectedMovieDir = %q", dir)
+	}
+	if got, err := selector.SelectMovieLibrary("Other Film", "2024", MiB); err != nil || got.Library != roots[0] {
+		t.Fatalf("a movie Radarr doesn't know follows the policy: %+v %v", got, err)
 	}
 }

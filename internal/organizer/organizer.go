@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -30,6 +31,7 @@ import (
 	"github.com/Nomadcxx/plex2jellyfin/internal/naming"
 	"github.com/Nomadcxx/plex2jellyfin/internal/paths"
 	"github.com/Nomadcxx/plex2jellyfin/internal/quality"
+	"github.com/Nomadcxx/plex2jellyfin/internal/radarr"
 	"github.com/Nomadcxx/plex2jellyfin/internal/sonarr"
 	syncsvc "github.com/Nomadcxx/plex2jellyfin/internal/sync"
 	"github.com/Nomadcxx/plex2jellyfin/internal/transfer"
@@ -304,6 +306,7 @@ type Organizer struct {
 	fileMode             os.FileMode
 	dirMode              os.FileMode
 	sonarrClient         *sonarr.Client
+	radarrClient         *radarr.Client
 	jellyfinClient       *jellyfin.Client
 	playbackSafety       bool
 	db                   *database.MediaDB
@@ -348,10 +351,11 @@ func NewOrganizer(libraries []string, options ...func(*Organizer)) (*Organizer, 
 	}
 	org.seedTransferer = transfer.NewHardlinkCopyTransferer(org.transferer)
 
-	// Create selector with Sonarr and database integration if available
+	// Create selector with Sonarr, Radarr and database integration if available
 	org.selector = library.NewSelectorWithConfig(library.SelectorConfig{
 		Libraries:     libraries,
 		SonarrClient:  org.sonarrClient,
+		RadarrClient:  org.radarrClient,
 		CacheDuration: 5 * time.Minute,
 		DB:            org.db,
 		Placement:     org.placement,
@@ -433,6 +437,13 @@ func WithPermissions(uid, gid int, fileMode, dirMode os.FileMode) func(*Organize
 func WithSonarrClient(client *sonarr.Client) func(*Organizer) {
 	return func(o *Organizer) {
 		o.sonarrClient = client
+	}
+}
+
+// WithRadarrClient lets a new movie go into the folder Radarr expects.
+func WithRadarrClient(client *radarr.Client) func(*Organizer) {
+	return func(o *Organizer) {
+		o.radarrClient = client
 	}
 }
 
@@ -1165,7 +1176,7 @@ func (o *Organizer) organizeMovieWithParsed(sourcePath, libraryPath string, movi
 	sourceQuality := quality.Parse(filename)
 
 	cleanName := naming.NormalizeMediaName(movie.Title, movie.Year)
-	movieDir := filepath.Join(libraryPath, cleanName)
+	movieDir := o.movieDir(libraryPath, movie, cleanName)
 	ext := filepath.Ext(sourcePath)
 	targetPath := filepath.Join(movieDir, cleanName+ext)
 
@@ -1424,13 +1435,38 @@ func (o *Organizer) organizeTVWithParsedAtLibrary(sourcePath, libraryPath string
 	showDir := findExistingShowDir(libraryPath, tv.Title)
 	reusingExistingShowDir := showDir != ""
 	if showDir == "" {
-		showDir = filepath.Join(libraryPath, naming.NormalizeMediaName(tv.Title, tv.Year))
+		showDir = o.newShowDir(libraryPath, tv)
 	}
 	seasonDir := findExistingSeasonDir(showDir, tv.Season)
 	if seasonDir == "" {
 		seasonDir = filepath.Join(showDir, naming.FormatSeasonFolder(tv.Season))
 	}
 	return o.organizeTVWithParsed(sourcePath, libraryPath, tv, showDir, seasonDir, reusingExistingShowDir)
+}
+
+// newShowDir names the folder for a show the library doesn't have yet: the
+// one Sonarr expects when it sits in this library, so Sonarr finds the
+// episodes instead of grabbing them again, otherwise one built from the title.
+func (o *Organizer) newShowDir(libraryPath string, tv naming.TVShowInfo) string {
+	if o.selector != nil {
+		if dir := o.selector.ExpectedShowDir(libraryPath, tv.Title, tv.Year); dir != "" {
+			return dir
+		}
+	}
+	return filepath.Join(libraryPath, naming.NormalizeMediaName(tv.Title, tv.Year))
+}
+
+// movieDir keeps a movie in its existing folder. A new one goes into the
+// folder Radarr expects when that sits in this library, so Radarr finds it.
+func (o *Organizer) movieDir(libraryPath string, movie naming.MovieInfo, cleanName string) string {
+	dir := filepath.Join(libraryPath, cleanName)
+	if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) || o.selector == nil {
+		return dir
+	}
+	if expected := o.selector.ExpectedMovieDir(libraryPath, movie.Title, movie.Year); expected != "" {
+		return expected
+	}
+	return dir
 }
 
 // ponytail: One lock per show-season also serializes unrelated episodes in

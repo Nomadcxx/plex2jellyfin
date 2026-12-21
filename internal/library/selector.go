@@ -12,25 +12,27 @@ import (
 
 	"github.com/Nomadcxx/plex2jellyfin/internal/database"
 	"github.com/Nomadcxx/plex2jellyfin/internal/mounts"
+	"github.com/Nomadcxx/plex2jellyfin/internal/radarr"
 	"github.com/Nomadcxx/plex2jellyfin/internal/sonarr"
 	"github.com/Nomadcxx/plex2jellyfin/internal/transfer"
 )
 
 type Selector struct {
-	libraries    []string
-	sonarrClient *sonarr.Client
-	cache        *SeriesCache
-	db           *database.MediaDB // HOLDEN: Database for fast lookups
-	placement    *PlacementSource
-	stat         DriveStatFunc
-	mu           sync.RWMutex
+	libraries []string
+	shows     *FolderIndex      // series folders Sonarr expects; nil without Sonarr
+	movies    *FolderIndex      // movie folders Radarr expects; nil without Radarr
+	db        *database.MediaDB // HOLDEN: Database for fast lookups
+	placement *PlacementSource
+	stat      DriveStatFunc
+	mu        sync.RWMutex
 }
 
 // SelectorConfig contains configuration for creating a Selector
 type SelectorConfig struct {
 	Libraries     []string
 	SonarrClient  *sonarr.Client
-	CacheDuration time.Duration     // Default: 5 minutes (deprecated - use DB)
+	RadarrClient  *radarr.Client
+	CacheDuration time.Duration     // How long Sonarr's and Radarr's folders are cached. Default: 5 minutes
 	DB            *database.MediaDB // HOLDEN: Database for fast lookups
 	Placement     *PlacementSource  // nil means default placement settings
 	Stat          DriveStatFunc     // nil means StatDrive
@@ -46,11 +48,10 @@ func NewSelector(libraries []string) *Selector {
 // NewSelectorWithConfig creates a selector with full configuration options
 func NewSelectorWithConfig(cfg SelectorConfig) *Selector {
 	s := &Selector{
-		libraries:    cfg.Libraries,
-		sonarrClient: cfg.SonarrClient,
-		db:           cfg.DB,
-		placement:    cfg.Placement,
-		stat:         cfg.Stat,
+		libraries: cfg.Libraries,
+		db:        cfg.DB,
+		placement: cfg.Placement,
+		stat:      cfg.Stat,
 	}
 	if s.stat == nil {
 		s.stat = StatDrive
@@ -60,12 +61,70 @@ func NewSelectorWithConfig(cfg SelectorConfig) *Selector {
 		cfg.CacheDuration = 5 * time.Minute
 	}
 
-	// Keep cache for backwards compatibility, but DB takes precedence
+	// The DB answers for media already in the library; Sonarr and Radarr
+	// say where media they know but the library lacks should go.
 	if cfg.SonarrClient != nil {
-		s.cache = NewSeriesCache(cfg.SonarrClient, cfg.CacheDuration)
+		s.shows = SonarrFolders(cfg.SonarrClient, cfg.CacheDuration)
+	}
+	if cfg.RadarrClient != nil {
+		s.movies = RadarrFolders(cfg.RadarrClient, cfg.CacheDuration)
 	}
 
 	return s
+}
+
+// expectedFolder returns the folder Sonarr or Radarr expects for the title,
+// and the configured library it sits directly in, or "" when there is no
+// single such folder.
+func (s *Selector) expectedFolder(index *FolderIndex, title, year string) (folder, library string) {
+	if index == nil {
+		return "", ""
+	}
+	f, ok := index.Find(title, year)
+	if !ok {
+		return "", ""
+	}
+	folder = filepath.Clean(f.Path)
+	for _, lib := range s.libraries {
+		if filepath.Clean(lib) == filepath.Dir(folder) {
+			return folder, lib
+		}
+	}
+	return "", ""
+}
+
+// ExpectedShowDir returns the series folder Sonarr expects when it sits
+// directly in library, or "" so the caller names the folder itself.
+func (s *Selector) ExpectedShowDir(library, title, year string) string {
+	return s.expectedDirIn(s.shows, library, title, year)
+}
+
+// ExpectedMovieDir returns the movie folder Radarr expects when it sits
+// directly in library, or "" so the caller names the folder itself.
+func (s *Selector) ExpectedMovieDir(library, title, year string) string {
+	return s.expectedDirIn(s.movies, library, title, year)
+}
+
+func (s *Selector) expectedDirIn(index *FolderIndex, library, title, year string) string {
+	folder, lib := s.expectedFolder(index, title, year)
+	if lib == "" || filepath.Clean(lib) != filepath.Clean(library) {
+		return ""
+	}
+	return folder
+}
+
+// selectExpected places new media in the library Sonarr or Radarr expects.
+// A full drive holds the file rather than starting a folder the app would
+// never look in.
+func (s *Selector) selectExpected(lib string, fileSize int64, reason string) (*SelectionResult, error) {
+	d, err := s.stat(lib)
+	if err != nil {
+		return nil, err
+	}
+	if d.Free < fileSize {
+		return nil, &InsufficientSpaceError{Path: lib, RequiredBytes: fileSize, Available: d.Free}
+	}
+	return &SelectionResult{Library: lib, Reason: reason, Available: d.Free}, nil
 }
 
 type SelectionResult struct {
@@ -158,6 +217,11 @@ func (s *Selector) SelectMovieLibrary(movieTitle string, year string, fileSize i
 			selection.Available = available
 			return selection, nil
 		}
+	}
+
+	// A new movie Radarr knows goes where Radarr will look for it.
+	if folder, lib := s.expectedFolder(s.movies, movieTitle, year); lib != "" {
+		return s.selectExpected(lib, fileSize, "Radarr movie folder: "+folder)
 	}
 
 	if len(s.libraries) == 1 {
@@ -284,8 +348,12 @@ func (s *Selector) SelectTVShowLibrary(showName string, year string, fileSize in
 		return nil, err
 	}
 
-	// STEP 2: If no matches, this is a new show
+	// STEP 2: If no matches, this is a new show. Sonarr creates no folder
+	// until its first import, so a show it knows goes where it will look.
 	if len(matches) == 0 {
+		if folder, lib := s.expectedFolder(s.shows, showName, year); lib != "" {
+			return s.selectExpected(lib, fileSize, "Sonarr series folder: "+folder)
+		}
 		return s.selectForNewShow(showName, year, fileSize)
 	}
 
@@ -361,10 +429,9 @@ func (s *Selector) resolveMultipleLocations(showName, year string, fileSize int6
 		}
 	}
 
-	// 4a: Fallback to Sonarr cache if database didn't have answer
-	if s.cache != nil {
-		series := s.cache.FindSeries(showName, year)
-		if series != nil && series.Path != "" {
+	// 4a: Fallback to Sonarr if database didn't have answer
+	if s.shows != nil {
+		if series, ok := s.shows.Find(showName, year); ok {
 			sonarrLibrary := libraryContainingPath(series.Path, s.libraries)
 			for _, m := range matches {
 				if sonarrLibrary == m.Library {

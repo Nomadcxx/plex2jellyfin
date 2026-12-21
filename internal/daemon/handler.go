@@ -24,6 +24,7 @@ import (
 	"github.com/Nomadcxx/plex2jellyfin/internal/notify"
 	"github.com/Nomadcxx/plex2jellyfin/internal/nzbduck"
 	"github.com/Nomadcxx/plex2jellyfin/internal/organizer"
+	"github.com/Nomadcxx/plex2jellyfin/internal/radarr"
 	"github.com/Nomadcxx/plex2jellyfin/internal/sonarr"
 	syncsvc "github.com/Nomadcxx/plex2jellyfin/internal/sync"
 	"github.com/Nomadcxx/plex2jellyfin/internal/transfer"
@@ -219,6 +220,7 @@ type MediaHandlerConfig struct {
 	FileMode        os.FileMode
 	DirMode         os.FileMode
 	SonarrClient    *sonarr.Client
+	RadarrClient    *radarr.Client
 	JellyfinClient  *jellyfin.Client
 	PluginClient    *jellyfin.PluginClient
 	PlaybackSafety  bool
@@ -388,6 +390,9 @@ func NewMediaHandler(cfg MediaHandlerConfig) (*MediaHandler, error) {
 		organizer.WithDeferredQueue(cfg.DeferredQueue),
 		organizer.WithTransferModeResolver(sourcePolicy.Resolve),
 	}
+	if cfg.RadarrClient != nil {
+		movieOrgOpts = append(movieOrgOpts, organizer.WithRadarrClient(cfg.RadarrClient))
+	}
 	if cfg.JellyfinClient != nil {
 		movieOrgOpts = append(movieOrgOpts, organizer.WithJellyfinClient(cfg.JellyfinClient, cfg.PlaybackSafety))
 	}
@@ -411,7 +416,7 @@ func NewMediaHandler(cfg MediaHandlerConfig) (*MediaHandler, error) {
 	handler := &MediaHandler{
 		tvOrganizer:       tvOrganizer,
 		movieOrganizer:    movieOrganizer,
-		movieSelector:     library.NewSelectorWithConfig(library.SelectorConfig{Libraries: cfg.MovieLibs, DB: cfg.Database, Placement: cfg.Placement}),
+		movieSelector:     library.NewSelectorWithConfig(library.SelectorConfig{Libraries: cfg.MovieLibs, RadarrClient: cfg.RadarrClient, DB: cfg.Database, Placement: cfg.Placement}),
 		placement:         cfg.Placement,
 		notifyManager:     cfg.NotifyManager,
 		tvLibraries:       cfg.TVLibraries,

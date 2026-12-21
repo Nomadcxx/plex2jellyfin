@@ -10,7 +10,10 @@ import (
 	"github.com/Nomadcxx/plex2jellyfin/internal/config"
 )
 
-const GiB = int64(1) << 30
+const (
+	MiB = int64(1) << 20
+	GiB = int64(1) << 30
+)
 
 func drive(totalGiB, freeGiB int64) Drive { return Drive{Total: totalGiB * GiB, Free: freeGiB * GiB} }
 

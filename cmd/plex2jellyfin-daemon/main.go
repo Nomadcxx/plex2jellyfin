@@ -358,6 +358,7 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 		FileMode:                     fileMode,
 		DirMode:                      dirMode,
 		SonarrClient:                 sonarrClient,
+		RadarrClient:                 radarrClient,
 		JellyfinClient:               organizerJellyfinClient,
 		PluginClient:                 pluginClient,
 		PlaybackSafety:               cfg.Jellyfin.PlaybackSafety,
