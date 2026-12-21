@@ -3,10 +3,16 @@ package database
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/Nomadcxx/plex2jellyfin/internal/mounts"
+	"github.com/Nomadcxx/plex2jellyfin/internal/video"
 )
 
 // isQuarantinePath reports whether a path lives under a plex2jellyfin
@@ -145,17 +151,14 @@ func (m *MediaDB) detectConflicts(tableName, mediaType string) ([]Conflict, erro
 			return nil, fmt.Errorf("failed to parse locations JSON: %w", err)
 		}
 
-		// Quarantine folders are set aside deliberately; never consolidate them.
-		kept := c.Locations[:0]
-		for _, loc := range c.Locations {
-			if !isQuarantinePath(loc) {
-				kept = append(kept, loc)
-			}
+		live, err := liveConflictLocations(c.Locations)
+		if err != nil {
+			return nil, err
 		}
-		if len(kept) < 2 {
+		if len(live) < 2 {
 			continue
 		}
-		c.Locations = kept
+		c.Locations = live
 
 		c.MediaType = mediaType
 		c.CreatedAt = time.Now()
@@ -214,25 +217,29 @@ func (m *MediaDB) resolveStaleConflictsLocked() error {
 
 	now := time.Now()
 	for _, conflict := range conflicts {
-		activeLocations := 0
-		var resolvedPath string
-		for _, location := range conflict.Locations {
-			active, err := m.conflictLocationHasEvidenceLocked(conflict, location)
+		live, err := liveConflictLocations(conflict.Locations)
+		if err != nil {
+			return err
+		}
+		if len(live) == len(conflict.Locations) && len(live) >= 2 {
+			continue
+		}
+		if len(live) >= 2 {
+			locationsJSON, err := json.Marshal(live)
 			if err != nil {
 				return err
 			}
-			if active {
-				activeLocations++
-				resolvedPath = location
+			if _, err := m.db.Exec(`UPDATE conflicts SET locations = ? WHERE id = ? AND resolved = FALSE`, string(locationsJSON), conflict.ID); err != nil {
+				return err
 			}
-		}
-		// ponytail: only auto-resolve stale rows with one surviving DB-backed
-		// location; zero-evidence rows may be synthetic/manual and stay visible.
-		if activeLocations != 1 {
 			continue
 		}
 
-		_, err := m.db.Exec(`
+		var resolvedPath *string
+		if len(live) == 1 {
+			resolvedPath = &live[0]
+		}
+		_, err = m.db.Exec(`
 			UPDATE conflicts SET
 				resolved = TRUE,
 				resolved_at = ?,
@@ -246,38 +253,89 @@ func (m *MediaDB) resolveStaleConflictsLocked() error {
 	return nil
 }
 
-func (m *MediaDB) conflictLocationHasEvidenceLocked(conflict Conflict, location string) (bool, error) {
-	table := "series"
-	if conflict.MediaType == "movie" {
-		table = "movies"
+func liveConflictLocations(locations []string) ([]string, error) {
+	var live []string
+	for _, location := range locations {
+		found, err := conflictLocationHasLiveVideo(location)
+		if err != nil {
+			return nil, fmt.Errorf("check conflict location %s: %w", location, err)
+		}
+		if found {
+			live = append(live, location)
+		}
 	}
+	return live, nil
+}
 
-	var count int
-	err := m.db.QueryRow(`
-		SELECT COUNT(*) FROM `+table+`
-		WHERE title_normalized = ? AND year IS ? AND canonical_path = ?
-	`, conflict.TitleNormalized, conflict.Year, location).Scan(&count)
+func conflictLocationHasLiveVideo(location string) (bool, error) {
+	if location == "" || isQuarantinePath(location) {
+		return false, nil
+	}
+	if err := mounts.Check(location); err != nil {
+		return false, err
+	}
+	info, err := os.Stat(location)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
 	if err != nil {
 		return false, err
 	}
-	if count > 0 {
-		return true, nil
+	if !info.IsDir() {
+		return info.Mode().IsRegular() && info.Size() > 0 && video.IsVideo(location) && !video.IsSampleVideo(location), nil
 	}
 
-	if _, err := os.Stat(location); err == nil {
-		return true, nil
-	} else if !os.IsNotExist(err) {
-		return false, err
+	root, err := filepath.EvalSymlinks(location)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
 	}
-
-	err = m.db.QueryRow(`
-		SELECT COUNT(*) FROM media_files
-		WHERE path = ? OR path LIKE ?
-	`, location, location+"/%").Scan(&count)
 	if err != nil {
 		return false, err
 	}
-	return count > 0, nil
+	if isQuarantinePath(root) {
+		return false, nil
+	}
+	if err := mounts.Check(root); err != nil {
+		return false, err
+	}
+	found := false
+	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
+		if errors.Is(walkErr, fs.ErrNotExist) {
+			return nil
+		}
+		if walkErr != nil {
+			return walkErr
+		}
+		if isQuarantinePath(path) {
+			if entry.IsDir() {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if entry.IsDir() || !video.IsVideo(path) || video.IsSampleVideo(path) {
+			return nil
+		}
+		relativePath, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		if video.IsSampleVideo(filepath.Join(location, relativePath)) {
+			return nil
+		}
+		info, err := os.Stat(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if info.Mode().IsRegular() && info.Size() > 0 {
+			found = true
+			return fs.SkipAll
+		}
+		return nil
+	})
+	return found, err
 }
 
 // RecordConflict records a conflict when the same media is found in multiple locations.
