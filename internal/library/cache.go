@@ -17,21 +17,23 @@ type ArrFolder struct {
 }
 
 // FolderIndex caches where Sonarr or Radarr expects each show or movie
-// folder. Once the entries are older than ttl, the next lookup refreshes
-// them in the background; a failed refresh keeps the old entries.
+// folder. It loads on first use and again once its entries are older than
+// ttl. A title it lacks also makes it reload, at most once per retry, since
+// the app often adds an item moments before its download arrives. A failed
+// load keeps the old entries.
 type FolderIndex struct {
-	load       func() ([]ArrFolder, error)
-	byTitle    map[string][]ArrFolder // normalized title -> folders
-	expiry     time.Time
-	ttl        time.Duration
-	mu         sync.RWMutex
-	refreshing bool
+	load     func() ([]ArrFolder, error)
+	ttl      time.Duration
+	retry    time.Duration
+	loadMu   sync.Mutex // one load at a time
+	mu       sync.RWMutex
+	byTitle  map[string][]ArrFolder // normalized title -> folders
+	loadedAt time.Time              // last successful load
+	triedAt  time.Time              // last load attempt
 }
 
 func NewFolderIndex(load func() ([]ArrFolder, error), ttl time.Duration) *FolderIndex {
-	x := &FolderIndex{load: load, byTitle: map[string][]ArrFolder{}, ttl: ttl}
-	x.refresh()
-	return x
+	return &FolderIndex{load: load, ttl: ttl, retry: 10 * time.Second}
 }
 
 // SonarrFolders indexes the series folders Sonarr expects.
@@ -68,8 +70,20 @@ func RadarrFolders(client *radarr.Client, ttl time.Duration) *FolderIndex {
 // this year when one is given. Several matches mean the title can't tell
 // them apart, so Find reports none rather than guess.
 func (x *FolderIndex) Find(title, year string) (ArrFolder, bool) {
-	x.ensureFresh()
+	x.mu.RLock()
+	stale := time.Since(x.loadedAt) > x.ttl
+	x.mu.RUnlock()
+	if stale {
+		x.reload(x.ttl)
+	}
+	if f, ok := x.lookup(title, year); ok {
+		return f, true
+	}
+	x.reload(x.retry)
+	return x.lookup(title, year)
+}
 
+func (x *FolderIndex) lookup(title, year string) (ArrFolder, bool) {
 	x.mu.RLock()
 	defer x.mu.RUnlock()
 
@@ -85,36 +99,27 @@ func (x *FolderIndex) Find(title, year string) (ArrFolder, bool) {
 	return found[0], true
 }
 
-func (x *FolderIndex) ensureFresh() {
+// reload loads the folders unless a load was attempted within minAge, so
+// callers that waited on another caller's load reuse it.
+func (x *FolderIndex) reload(minAge time.Duration) {
+	x.loadMu.Lock()
+	defer x.loadMu.Unlock()
+
 	x.mu.RLock()
-	needsRefresh := time.Now().After(x.expiry) && !x.refreshing
+	recent := !x.triedAt.IsZero() && time.Since(x.triedAt) < minAge
 	x.mu.RUnlock()
-
-	if needsRefresh {
-		go x.refresh()
-	}
-}
-
-func (x *FolderIndex) refresh() {
-	x.mu.Lock()
-	if x.refreshing {
-		x.mu.Unlock()
+	if recent {
 		return
 	}
-	x.refreshing = true
-	x.mu.Unlock()
-
-	defer func() {
-		x.mu.Lock()
-		x.refreshing = false
-		x.mu.Unlock()
-	}()
 
 	folders, err := x.load()
+
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	x.triedAt = time.Now()
 	if err != nil {
 		return // Keep stale entries on error
 	}
-
 	byTitle := make(map[string][]ArrFolder, len(folders))
 	for _, f := range folders {
 		if f.Path == "" {
@@ -123,9 +128,6 @@ func (x *FolderIndex) refresh() {
 		key := normalizeTitle(f.Title)
 		byTitle[key] = append(byTitle[key], f)
 	}
-
-	x.mu.Lock()
 	x.byTitle = byTitle
-	x.expiry = time.Now().Add(x.ttl)
-	x.mu.Unlock()
+	x.loadedAt = x.triedAt
 }
