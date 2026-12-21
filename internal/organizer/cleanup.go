@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+
+	"github.com/Nomadcxx/plex2jellyfin/internal/video"
 )
 
 // allowedExtensions lists extensions that PurgeNonAllowed will not remove.
@@ -21,7 +23,8 @@ var allowedExtensions = map[string]bool{
 }
 
 // PurgeNonAllowed removes every file whose extension is not in the video/subtitle
-// allowlist from dir and its descendants. Directories are removed only when empty.
+// allowlist, and every sample video, from dir and its descendants. Directories
+// are removed only when empty.
 // Unreadable entries are skipped rather than aborting the walk.
 func PurgeNonAllowed(dir string) error {
 	type entry struct {
@@ -56,7 +59,7 @@ func PurgeNonAllowed(dir string) error {
 			continue
 		}
 		ext := strings.ToLower(filepath.Ext(e.path))
-		if !allowedExtensions[ext] {
+		if !allowedExtensions[ext] || video.IsSampleVideo(e.path) {
 			if err := os.Remove(e.path); err != nil && !ignoreCleanupRemoveError(err) {
 				errs = append(errs, err)
 			}

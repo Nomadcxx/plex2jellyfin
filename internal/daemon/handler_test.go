@@ -380,11 +380,12 @@ func TestMediaHandlerDoesNotReprocessUnchangedDuplicateSource(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 
 	handler, err := NewMediaHandler(MediaHandlerConfig{
-		TVLibraries:  []string{tvLib},
-		TVWatchPaths: []string{watchDir},
-		Database:     db,
-		Backend:      transfer.BackendNative,
-		Logger:       logging.Nop(),
+		TVLibraries: []string{tvLib},
+		// Copy mode keeps duplicates; move mode discards them.
+		Watch:    config.WatchConfig{TV: []string{watchDir}},
+		Database: db,
+		Backend:  transfer.BackendNative,
+		Logger:   logging.Nop(),
 	})
 	require.NoError(t, err)
 
@@ -415,11 +416,12 @@ func TestMediaHandlerDefersUnknownExistingQuality(t *testing.T) {
 	defer db.Close()
 
 	handler, err := NewMediaHandler(MediaHandlerConfig{
-		TVLibraries:  []string{tvLib},
-		TVWatchPaths: []string{watchDir},
-		Database:     db,
-		Backend:      transfer.BackendNative,
-		Logger:       logging.Nop(),
+		TVLibraries: []string{tvLib},
+		// Copy mode keeps duplicates; move mode discards them.
+		Watch:    config.WatchConfig{TV: []string{watchDir}},
+		Database: db,
+		Backend:  transfer.BackendNative,
+		Logger:   logging.Nop(),
 	})
 	require.NoError(t, err)
 	handler.processFile(source)
@@ -1262,6 +1264,19 @@ func TestCleanupSourceDir_SimpleMovie(t *testing.T) {
 	assert.NoError(t, err, "watch root must not be removed")
 }
 
+func TestCleanupSourceDir_RemovesSampleVideos(t *testing.T) {
+	root := t.TempDir()
+	dlDir := filepath.Join(root, "Movie.Name.2025.1080p-GROUP")
+	writeTestMedia(t, filepath.Join(dlDir, "Sample", "movie.name.2025.sample.mkv"), "sample")
+	writeTestMedia(t, filepath.Join(dlDir, "movie.name.2025-sample.mkv"), "sample")
+
+	h := makeHandler(t, []string{root})
+	h.cleanupSourceDir(filepath.Join(dlDir, "movie.mkv"))
+
+	assert.NoDirExists(t, dlDir, "samples are not media worth keeping once the main file has gone")
+	assert.DirExists(t, root)
+}
+
 func TestCleanupSourceDir_SourceStillExists_NoCleanup(t *testing.T) {
 	root := t.TempDir()
 	dlDir := filepath.Join(root, "Movie.Name.2025.1080p-GROUP")
@@ -1881,6 +1896,151 @@ func TestProcessFile_SeasonPackImportsEpisodeSiblings(t *testing.T) {
 	require.Len(t, rows, 1)
 	assert.Equal(t, "season_pack", rows[0].ParseMethod)
 	assert.Equal(t, "success", rows[0].OrganizeOutcome)
+}
+
+func writeTestMedia(t *testing.T, path, contents string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte(contents), 0o644))
+}
+
+func TestProcessFile_RemovesDownloadAlreadyInLibrary(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		deleteSource bool
+		libraryName  string
+		libraryBytes string
+		reason       string
+	}{
+		{name: "move mode removes an identical copy", deleteSource: true, libraryName: "Supergirl S03E01.mkv", libraryBytes: "episode bytes", reason: organizer.SkipReasonIdenticalCopy},
+		{name: "move mode removes an equal quality duplicate", deleteSource: true, libraryName: "Supergirl S03E01 1080p BluRay.mkv", libraryBytes: "other release", reason: "existing file has equal or better quality"},
+		{name: "copy mode keeps it", deleteSource: false, libraryName: "Supergirl S03E01.mkv", libraryBytes: "episode bytes"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tmpLib := t.TempDir()
+			watchDir := t.TempDir()
+			releaseDir := filepath.Join(watchDir, "Supergirl.S03E01.1080p.BluRay.x264-GROUP")
+			srcFile := filepath.Join(releaseDir, "Supergirl.S03E01.1080p.BluRay.x264-GROUP.mkv")
+			libraryCopy := filepath.Join(tmpLib, "Supergirl", "Season 03", tc.libraryName)
+			writeTestMedia(t, srcFile, "episode bytes")
+			writeTestMedia(t, filepath.Join(releaseDir, "release.nfo"), "junk")
+			writeTestMedia(t, filepath.Join(releaseDir, "Sample", "supergirl.s03e01.sample.mkv"), "sample")
+			writeTestMedia(t, libraryCopy, tc.libraryBytes)
+
+			db, err := database.OpenPath(filepath.Join(t.TempDir(), "test.db"))
+			require.NoError(t, err)
+			defer db.Close()
+			handler, err := NewMediaHandler(MediaHandlerConfig{
+				TVLibraries:  []string{tmpLib},
+				MovieLibs:    []string{tmpLib},
+				Watch:        config.WatchConfig{TV: []string{watchDir}},
+				DeleteSource: tc.deleteSource,
+				Logger:       logging.Nop(),
+				Database:     db,
+			})
+			require.NoError(t, err)
+
+			handler.processFile(srcFile)
+
+			contents, err := os.ReadFile(libraryCopy)
+			require.NoError(t, err)
+			assert.Equal(t, tc.libraryBytes, string(contents))
+			rows, err := db.QueryDecisions(database.QueryFilter{})
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			assert.Equal(t, "skipped", rows[0].OrganizeOutcome)
+			if tc.deleteSource {
+				assert.NoFileExists(t, srcFile)
+				assert.NoDirExists(t, releaseDir)
+				assert.DirExists(t, watchDir)
+				assert.Contains(t, rows[0].OrganizeError, tc.reason)
+				assert.Equal(t, libraryCopy, rows[0].TargetPath)
+			} else {
+				assert.FileExists(t, srcFile)
+				assert.NotEqual(t, organizer.SkipReasonIdenticalCopy, rows[0].OrganizeError)
+			}
+		})
+	}
+}
+
+func TestProcessFile_SeasonPackRemovesEpisodesAlreadyInLibrary(t *testing.T) {
+	tmpLib := t.TempDir()
+	watchDir := t.TempDir()
+	packDir := filepath.Join(watchDir, "Supergirl.S03.1080p.BluRay.x264-GROUP")
+	present := filepath.Join(packDir, "Supergirl.S03E01.1080p.BluRay.x264-GROUP.mkv")
+	missing := filepath.Join(packDir, "Supergirl.S03E02.1080p.BluRay.x264-GROUP.mkv")
+	libraryCopy := filepath.Join(tmpLib, "Supergirl", "Season 03", "Supergirl S03E01.mkv")
+	writeTestMedia(t, present, "episode one")
+	writeTestMedia(t, missing, "episode two")
+	writeTestMedia(t, libraryCopy, "episode one")
+
+	db, err := database.OpenPath(filepath.Join(t.TempDir(), "test.db"))
+	require.NoError(t, err)
+	defer db.Close()
+	handler, err := NewMediaHandler(MediaHandlerConfig{
+		TVLibraries:  []string{tmpLib},
+		MovieLibs:    []string{tmpLib},
+		Watch:        config.WatchConfig{TV: []string{watchDir}},
+		DeleteSource: true,
+		Logger:       logging.Nop(),
+		Database:     db,
+	})
+	require.NoError(t, err)
+
+	handler.processFile(present)
+
+	assert.NoFileExists(t, present)
+	assert.NoFileExists(t, missing)
+	assert.NoDirExists(t, packDir)
+	contents, err := os.ReadFile(libraryCopy)
+	require.NoError(t, err)
+	assert.Equal(t, "episode one", string(contents))
+	assert.FileExists(t, filepath.Join(tmpLib, "Supergirl", "Season 03", "Supergirl S03E02.mkv"))
+
+	rows, err := db.QueryDecisions(database.QueryFilter{})
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "skipped", rows[0].OrganizeOutcome, "the triggering file records its own episode outcome")
+	assert.Equal(t, organizer.SkipReasonIdenticalCopy, rows[0].OrganizeError)
+	assert.Equal(t, libraryCopy, rows[0].TargetPath)
+}
+
+func TestProcessFile_SeasonPackKeptEpisodeIsNotReorganizedWhileUnchanged(t *testing.T) {
+	previousWindow := seasonPackEventSuppressWindow
+	seasonPackEventSuppressWindow = 0
+	t.Cleanup(func() { seasonPackEventSuppressWindow = previousWindow })
+
+	tmpLib := t.TempDir()
+	watchDir := t.TempDir()
+	packDir := filepath.Join(watchDir, "Supergirl.S03.1080p.BluRay.x264-GROUP")
+	srcFile := filepath.Join(packDir, "Supergirl.S03E01.1080p.BluRay.x264-GROUP.mkv")
+	// A copy-mode source keeps its download even when the library already has
+	// an equal-quality release, so later scans see the same unchanged file.
+	writeTestMedia(t, srcFile, "this release")
+	writeTestMedia(t, filepath.Join(tmpLib, "Supergirl", "Season 03", "Supergirl S03E01 1080p BluRay.mkv"), "other release")
+
+	db, err := database.OpenPath(filepath.Join(t.TempDir(), "test.db"))
+	require.NoError(t, err)
+	defer db.Close()
+	handler, err := NewMediaHandler(MediaHandlerConfig{
+		TVLibraries:  []string{tmpLib},
+		MovieLibs:    []string{tmpLib},
+		Watch:        config.WatchConfig{TV: []string{watchDir}},
+		DeleteSource: false,
+		Logger:       logging.Nop(),
+		Database:     db,
+	})
+	require.NoError(t, err)
+
+	handler.processFile(srcFile)
+	handler.processFile(srcFile)
+
+	assert.FileExists(t, srcFile)
+	rows, err := db.QueryDecisions(database.QueryFilter{})
+	require.NoError(t, err)
+	require.Len(t, rows, 1, "an unchanged kept episode must not re-run its season pack")
+	assert.Equal(t, "skipped", rows[0].OrganizeOutcome)
+	assert.Contains(t, rows[0].OrganizeError, "equal or better quality")
 }
 
 func TestProcessFile_SeasonPackConcurrentEventsSingleFlight(t *testing.T) {

@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -1279,6 +1280,7 @@ func (h *MediaHandler) processFile(path string) {
 			h.retryCache.Record(retryCacheKey(path), result.SkipReason)
 		}
 		h.logger.Info("handler", "Skipped", logging.F("filename", filename), logging.F("reason", result.SkipReason))
+		h.removeRedundantSources(result)
 	} else {
 		errMsg := ""
 		if result.Error != nil {
@@ -1343,6 +1345,7 @@ func stableDuplicateSkipReason(reason string) bool {
 	reason = strings.ToLower(strings.TrimSpace(reason))
 	return reason == "already_organized" ||
 		reason == "already imported from this source" ||
+		reason == organizer.SkipReasonIdenticalCopy ||
 		strings.Contains(reason, "equal or better quality") ||
 		strings.Contains(reason, "multi-episode range overlaps existing episode")
 }
@@ -1403,7 +1406,12 @@ func (h *MediaHandler) processTVSeasonPackIfApplicable(path string, decisionID i
 	}, func(packResult *organizer.SeasonPackResult, err error) {
 		result := h.seasonPackOrganizationResult(path, releaseDir, packResult, err)
 		decisionResult := result
-		if packResult != nil && packResult.FailedEpisode != nil && packResult.FailedEpisode.SourcePath != "" &&
+		if episode := seasonPackEpisode(packResult, path); episode != nil && packResult.Success {
+			// A skipped episode is still this file's outcome. Recording it with its
+			// library target lets the unchanged file short-circuit on later scans
+			// instead of re-running the whole pack.
+			decisionResult = episode
+		} else if packResult != nil && packResult.FailedEpisode != nil && packResult.FailedEpisode.SourcePath != "" &&
 			filepath.Clean(packResult.FailedEpisode.SourcePath) != filepath.Clean(path) {
 			// The parse decision belongs to the triggering file, but retry capacity
 			// must reflect the sibling that actually failed the atomic pack import.
@@ -1447,9 +1455,22 @@ func (h *MediaHandler) processTVSeasonPackIfApplicable(path string, decisionID i
 	}
 
 	if result.Success {
+		imported, skipped := 0, 0
+		for _, episode := range packResult.Imported {
+			switch {
+			case episode == nil:
+			case episode.Success:
+				imported++
+			case episode.Skipped:
+				skipped++
+			}
+		}
+		removed := h.removeRedundantSources(packResult.Imported...)
 		h.logger.Info("handler", "Season pack organized",
 			logging.F("dir", releaseDir),
-			logging.F("imported", len(packResult.Imported)),
+			logging.F("imported", imported),
+			logging.F("skipped", skipped),
+			logging.F("removed_already_in_library", removed),
 			logging.F("unresolved", len(packResult.Unresolved)))
 		h.retryCache.Forget(path)
 		h.retryCache.Forget(releaseDir)
@@ -1492,13 +1513,8 @@ func (h *MediaHandler) seasonPackOrganizationResult(path, releaseDir string, pac
 			Error:      fmt.Errorf("%s: %s", packResult.SkipReason, releaseDir),
 		}
 	}
-	for _, imported := range packResult.Imported {
-		if imported != nil && filepath.Clean(imported.SourcePath) == filepath.Clean(path) {
-			if packResult.Success && imported.Success {
-				return imported
-			}
-			break
-		}
+	if episode := seasonPackEpisode(packResult, path); episode != nil && packResult.Success && episode.Success {
+		return episode
 	}
 	if failed := packResult.FailedEpisode; failed != nil && filepath.Clean(failed.SourcePath) == filepath.Clean(path) {
 		return failed
@@ -1509,6 +1525,72 @@ func (h *MediaHandler) seasonPackOrganizationResult(path, releaseDir string, pac
 		BytesCopied: packResult.BytesCopied,
 		Error:       packResult.Error,
 	}
+}
+
+// seasonPackEpisode returns the pack's outcome for one source file, or nil.
+func seasonPackEpisode(packResult *organizer.SeasonPackResult, path string) *organizer.OrganizationResult {
+	if packResult == nil {
+		return nil
+	}
+	for _, episode := range packResult.Imported {
+		if episode != nil && filepath.Clean(episode.SourcePath) == filepath.Clean(path) {
+			return episode
+		}
+	}
+	return nil
+}
+
+// removeRedundantSources discards move-mode downloads the organizer found
+// already covered by a library file, then tidies their emptied release
+// directories. It returns how many downloads it removed.
+func (h *MediaHandler) removeRedundantSources(results ...*organizer.OrganizationResult) int {
+	removed := 0
+	var dirs []string
+	for _, result := range results {
+		if result == nil || !result.RedundantSource {
+			continue
+		}
+		if err := removeRedundantSource(result.SourcePath, result.TargetPath); err != nil {
+			h.logger.Warn("handler", "Kept download that is already in the library",
+				logging.F("path", result.SourcePath), logging.F("error", err.Error()))
+			continue
+		}
+		removed++
+		h.logger.Info("handler", "Removed download that is already in the library",
+			logging.F("path", result.SourcePath), logging.F("library_copy", result.TargetPath),
+			logging.F("reason", result.SkipReason))
+		if dir := filepath.Dir(result.SourcePath); !slices.Contains(dirs, dir) {
+			dirs = append(dirs, dir)
+		}
+	}
+	for _, dir := range dirs {
+		h.removeEmptiedSourceDirs(dir)
+	}
+	return removed
+}
+
+// removeRedundantSource rechecks that the library copy is still a separate,
+// non-empty regular file before deleting the download, so a library file that
+// vanished after the organize decision never costs the only copy.
+func removeRedundantSource(sourcePath, libraryPath string) error {
+	sourceInfo, err := os.Lstat(sourcePath)
+	if err != nil {
+		return err
+	}
+	if !sourceInfo.Mode().IsRegular() {
+		return fmt.Errorf("download is not a regular file")
+	}
+	libraryInfo, err := os.Lstat(libraryPath)
+	if err != nil {
+		return fmt.Errorf("library copy: %w", err)
+	}
+	if !libraryInfo.Mode().IsRegular() || libraryInfo.Size() == 0 {
+		return fmt.Errorf("library copy is not a non-empty regular file")
+	}
+	if os.SameFile(sourceInfo, libraryInfo) {
+		return fmt.Errorf("download and library copy are the same file")
+	}
+	return os.Remove(sourcePath)
 }
 
 func hasDeterministicTVEpisodeIdentity(path string, tvInfo *naming.TVShowInfo) bool {
@@ -1782,6 +1864,13 @@ func (h *MediaHandler) cleanupSourceDir(sourcePath string) {
 		}
 	}
 
+	h.removeEmptiedSourceDirs(filepath.Dir(sourcePath))
+}
+
+// removeEmptiedSourceDirs purges disallowed files from dir, then removes dir
+// and its parents while they hold no media, stopping at a watch root. Callers
+// must already know the media left dir because this daemon moved or removed it.
+func (h *MediaHandler) removeEmptiedSourceDirs(dir string) {
 	// Build a set of watch roots for O(1) boundary checks.
 	// filepath.Clean strips trailing slashes, matching normalizeEventPath behaviour.
 	rootSet := make(map[string]struct{})
@@ -1789,7 +1878,6 @@ func (h *MediaHandler) cleanupSourceDir(sourcePath string) {
 		rootSet[filepath.Clean(p)] = struct{}{}
 	}
 
-	dir := filepath.Dir(sourcePath)
 	firstDir := true
 	for {
 		clean := filepath.Clean(dir)

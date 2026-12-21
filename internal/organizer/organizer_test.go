@@ -2342,6 +2342,92 @@ func TestOrganizerUsesSuccessfulImportQualityForCanonicalTargets(t *testing.T) {
 	}
 }
 
+func TestOrganizerFlagsDuplicateDownloadsOnlyInMoveMode(t *testing.T) {
+	for _, mediaType := range []string{"movie", "tv"} {
+		for _, tc := range []struct {
+			name         string
+			mode         SourceTransferMode
+			libraryTags  string
+			source       string
+			redundant    bool
+			reasonSubstr string
+		}{
+			{name: "identical move", mode: TransferMove, source: "same", redundant: true, reasonSubstr: SkipReasonIdenticalCopy},
+			{name: "identical copy", mode: TransferCopy, source: "same"},
+			{name: "identical seed", mode: TransferSeed, source: "same"},
+			{name: "equal quality move", mode: TransferMove, libraryTags: " 1080p WEB-DL", source: "diff", redundant: true, reasonSubstr: "equal or better quality"},
+			{name: "equal quality copy", mode: TransferCopy, libraryTags: " 1080p WEB-DL", source: "diff", reasonSubstr: "equal or better quality"},
+			{name: "unknown library quality move", mode: TransferMove, source: "diff", redundant: true, reasonSubstr: "existing file quality evidence is unavailable"},
+		} {
+			t.Run(mediaType+"/"+tc.name, func(t *testing.T) {
+				root := t.TempDir()
+				libraryDir := filepath.Join(root, "library")
+				var targetPath, sourcePath string
+				if mediaType == "movie" {
+					targetPath = filepath.Join(libraryDir, "Quality Movie (2026)", "Quality Movie (2026)"+tc.libraryTags+".mkv")
+					sourcePath = filepath.Join(root, "incoming", "Quality.Movie.2026.1080p.WEB-DL.mkv")
+				} else {
+					targetPath = filepath.Join(libraryDir, "Quality Show (2026)", "Season 01", "Quality Show (2026) S01E02"+tc.libraryTags+".mkv")
+					sourcePath = filepath.Join(root, "incoming", "Quality.Show.2026.S01E02.1080p.WEB-DL.mkv")
+				}
+				for path, contents := range map[string]string{targetPath: "same", sourcePath: tc.source} {
+					require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+					require.NoError(t, os.WriteFile(path, []byte(contents), 0o644))
+				}
+
+				transferer := &recordingTransferer{}
+				org, err := NewOrganizer([]string{libraryDir}, WithTransferer(transferer),
+					WithTransferModeResolver(func(string) SourceTransferMode { return tc.mode }))
+				require.NoError(t, err)
+
+				var result *OrganizationResult
+				if mediaType == "movie" {
+					result, err = org.OrganizeMovieWithParsed(sourcePath, libraryDir, naming.MovieInfo{Title: "Quality Movie", Year: "2026"})
+				} else {
+					result, err = org.OrganizeTVWithParsed(sourcePath, libraryDir, naming.TVShowInfo{Title: "Quality Show", Year: "2026", Season: 1, Episode: 2})
+				}
+				require.NoError(t, err)
+				assert.True(t, result.Skipped, "%+v", result)
+				assert.Equal(t, tc.redundant, result.RedundantSource)
+				if tc.redundant {
+					assert.Equal(t, targetPath, result.TargetPath)
+				}
+				if tc.reasonSubstr != "" {
+					assert.Contains(t, result.SkipReason, tc.reasonSubstr)
+				}
+				if tc.source == "same" && !tc.redundant {
+					assert.NotEqual(t, SkipReasonIdenticalCopy, result.SkipReason, "copy and seed sources are never compared")
+				}
+				assert.Zero(t, transferer.moves+transferer.copies)
+				assert.FileExists(t, sourcePath, "the organizer reports a redundant source; removing it is the caller's job")
+				contents, err := os.ReadFile(targetPath)
+				require.NoError(t, err)
+				assert.Equal(t, "same", string(contents))
+			})
+		}
+	}
+}
+
+func TestOrganizerKeepsPartlyNewMultiEpisodeDownload(t *testing.T) {
+	root := t.TempDir()
+	db, err := database.OpenPath(filepath.Join(root, "media.db"))
+	require.NoError(t, err)
+	defer db.Close()
+	libraryDir := filepath.Join(root, "library")
+	existing := filepath.Join(libraryDir, "Quality Show (2026)", "Season 01", "Quality Show (2026) S01E02.mkv")
+	createTestFile(t, existing, 4)
+	recordSuccessfulImport(t, db, existing, "Quality.Show.2026.S01E02.1080p.BluRay.mkv", "tv")
+	sourcePath := filepath.Join(root, "incoming", "Quality.Show.2026.S01E02E03.720p.HDTV.mkv")
+	createTestFile(t, sourcePath, 3)
+
+	org, err := NewOrganizer([]string{libraryDir}, WithDatabase(db), WithTransferer(&recordingTransferer{}))
+	require.NoError(t, err)
+	result, err := org.OrganizeTVWithParsed(sourcePath, libraryDir, naming.TVShowInfo{Title: "Quality Show", Year: "2026", Season: 1, Episode: 2, EpisodeEnd: 3})
+	require.NoError(t, err)
+	assert.True(t, result.Skipped, "%+v", result)
+	assert.False(t, result.RedundantSource, "E03 is not in the library, so the download is not a duplicate")
+}
+
 func TestOrganizerKeepsCanonicalMediaIDWhenReplacingBetterDownload(t *testing.T) {
 	for _, tc := range []struct {
 		name           string

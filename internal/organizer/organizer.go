@@ -1,12 +1,14 @@
 package organizer
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -51,11 +53,20 @@ type OrganizationResult struct {
 	// TargetPath is set; callers can surface the consistency issue separately.
 	InventoryError error
 	// PlacementReason explains why the selector chose this library.
-	PlacementReason   string
+	PlacementReason string
+	// RedundantSource marks a move-mode source that the library file at
+	// TargetPath already covers: an identical copy, the same import, or an
+	// equal or better copy of the same episode or movie. Nothing was
+	// transferred; the caller discards the source once the outcome is final.
+	RedundantSource   bool
 	sourceRetained    bool
 	publishedIdentity string
 	replacedExisting  bool
 }
+
+// SkipReasonIdenticalCopy is the skip reason for a move-mode source whose bytes
+// already sit in the library.
+const SkipReasonIdenticalCopy = "identical copy already in library"
 
 // OrganizationFinalizer records an organize result before its organization
 // lock is released, when one has been acquired. It must not organize the same target.
@@ -529,6 +540,90 @@ func (o *Organizer) alreadyPublished(sourcePath, existingPath string) bool {
 		decision.SourceModifiedAt.Equal(src.ModTime())
 }
 
+func (o *Organizer) sourceTransferMode(sourcePath string) SourceTransferMode {
+	if o.transferModeResolver != nil {
+		return o.transferModeResolver(sourcePath)
+	}
+	if o.keepSource {
+		return TransferCopy
+	}
+	return TransferMove
+}
+
+// markDuplicate flags a skip whose library file already covers the source. A
+// move-mode source is then redundant and the caller discards it; copy and seed
+// sources stay where they are.
+func (o *Organizer) markDuplicate(result *OrganizationResult) *OrganizationResult {
+	result.RedundantSource = o.sourceTransferMode(result.SourcePath) == TransferMove
+	return result
+}
+
+// identicalCopyResult reports a move-mode source whose bytes already sit in
+// the library at existingPath. Copy and seed sources are never discarded, so
+// they are never compared.
+func (o *Organizer) identicalCopyResult(sourcePath, existingPath string) *OrganizationResult {
+	if o.sourceTransferMode(sourcePath) != TransferMove {
+		return nil
+	}
+	if same, err := sameFileContent(sourcePath, existingPath); err != nil || !same {
+		return nil
+	}
+	return &OrganizationResult{
+		SourcePath:      sourcePath,
+		TargetPath:      existingPath,
+		Skipped:         true,
+		SkipReason:      SkipReasonIdenticalCopy,
+		RedundantSource: true,
+	}
+}
+
+// sameFileContent reports whether two distinct regular files hold the same
+// bytes. Sizes are compared first, so a different release is rarely read.
+func sameFileContent(a, b string) (bool, error) {
+	aInfo, err := os.Lstat(a)
+	if err != nil {
+		return false, err
+	}
+	bInfo, err := os.Lstat(b)
+	if err != nil {
+		return false, err
+	}
+	if !aInfo.Mode().IsRegular() || !bInfo.Mode().IsRegular() || aInfo.Size() != bInfo.Size() || os.SameFile(aInfo, bInfo) {
+		return false, nil
+	}
+	aFile, err := os.Open(a)
+	if err != nil {
+		return false, err
+	}
+	defer aFile.Close()
+	bFile, err := os.Open(b)
+	if err != nil {
+		return false, err
+	}
+	defer bFile.Close()
+
+	aBuf := make([]byte, 1<<20)
+	bBuf := make([]byte, 1<<20)
+	for {
+		aN, aErr := io.ReadFull(aFile, aBuf)
+		bN, bErr := io.ReadFull(bFile, bBuf)
+		aDone := aErr == io.EOF || aErr == io.ErrUnexpectedEOF
+		bDone := bErr == io.EOF || bErr == io.ErrUnexpectedEOF
+		if aErr != nil && !aDone {
+			return false, aErr
+		}
+		if bErr != nil && !bDone {
+			return false, bErr
+		}
+		if !bytes.Equal(aBuf[:aN], bBuf[:bN]) {
+			return false, nil
+		}
+		if aDone || bDone {
+			return aDone && bDone, nil
+		}
+	}
+}
+
 func hasQualityEvidence(q *quality.QualityInfo) bool {
 	return q != nil && (q.Source != quality.SourceUnknown ||
 		q.Resolution != quality.ResolutionUnknown ||
@@ -604,13 +699,7 @@ func (o *Organizer) transferSource(sourcePath, targetPath string, opts transfer.
 		}
 	}
 
-	mode := TransferMove
-	if o.transferModeResolver != nil {
-		mode = o.transferModeResolver(sourcePath)
-	} else if o.keepSource {
-		mode = TransferCopy
-	}
-
+	mode := o.sourceTransferMode(sourcePath)
 	var result *transfer.TransferResult
 	var err error
 	switch mode {
@@ -1098,15 +1187,18 @@ func (o *Organizer) organizeMovieWithParsed(sourcePath, libraryPath string, movi
 		}
 	}
 	if existingFile != "" && o.alreadyPublished(sourcePath, existingFile) {
-		return &OrganizationResult{
+		return o.markDuplicate(&OrganizationResult{
 			Success:    false,
 			SourcePath: sourcePath,
 			TargetPath: existingFile,
 			Skipped:    true,
 			SkipReason: "already imported from this source",
-		}, nil
+		}), nil
 	}
 	if existingFile != "" && !o.forceOverwrite {
+		if identical := o.identicalCopyResult(sourcePath, existingFile); identical != nil {
+			return identical, nil
+		}
 		qualityInfo, err := o.qualityForExistingTarget(existingFile)
 		if err != nil {
 			return &OrganizationResult{
@@ -1119,7 +1211,7 @@ func (o *Organizer) organizeMovieWithParsed(sourcePath, libraryPath string, movi
 		}
 		existingQuality = qualityInfo
 		if reason := qualityReplacementSkipReason(sourceQuality, existingQuality); reason != "" {
-			return &OrganizationResult{
+			return o.markDuplicate(&OrganizationResult{
 				Success:         false,
 				SourcePath:      sourcePath,
 				TargetPath:      existingFile,
@@ -1127,7 +1219,7 @@ func (o *Organizer) organizeMovieWithParsed(sourcePath, libraryPath string, movi
 				SkipReason:      reason,
 				SourceQuality:   sourceQuality,
 				ExistingQuality: existingQuality,
-			}, nil
+			}), nil
 		}
 	}
 
@@ -1435,12 +1527,12 @@ func (o *Organizer) organizeTVWithParsed(sourcePath, libraryPath string, tv nami
 
 		if tv.EpisodeEnd > tv.Episode {
 			if overlap == targetPath && o.alreadyPublished(sourcePath, overlap) {
-				return &OrganizationResult{
+				return o.markDuplicate(&OrganizationResult{
 					SourcePath: sourcePath,
 					TargetPath: overlap,
 					Skipped:    true,
 					SkipReason: "already imported from this source",
-				}, nil
+				}), nil
 			}
 			if fileStart < tv.Episode || fileEnd > rangeEnd {
 				return skipOverlap(fmt.Sprintf("existing range %s extends outside incoming range %s", fileRange, incomingRange), nil), nil
@@ -1469,7 +1561,8 @@ func (o *Organizer) organizeTVWithParsed(sourcePath, libraryPath string, tv nami
 				existingQuality = importedQuality
 			}
 		} else if fileStart < tv.Episode || fileEnd > rangeEnd {
-			return skipOverlap(fmt.Sprintf("existing range %s extends outside incoming range %s", fileRange, incomingRange), nil), nil
+			// A single episode inside a library multi-episode file is already covered.
+			return o.markDuplicate(skipOverlap(fmt.Sprintf("existing range %s extends outside incoming range %s", fileRange, incomingRange), nil)), nil
 		}
 	}
 	if tv.EpisodeEnd > tv.Episode {
@@ -1480,14 +1573,17 @@ func (o *Organizer) organizeTVWithParsed(sourcePath, libraryPath string, tv nami
 			return skipped, nil
 		}
 		if o.alreadyPublished(sourcePath, existingFile) {
-			return &OrganizationResult{
+			return o.markDuplicate(&OrganizationResult{
 				SourcePath: sourcePath,
 				TargetPath: existingFile,
 				Skipped:    true,
 				SkipReason: "already imported from this source",
-			}, nil
+			}), nil
 		}
 		if !o.forceOverwrite {
+			if identical := o.identicalCopyResult(sourcePath, existingFile); identical != nil {
+				return identical, nil
+			}
 			existingQuality, err = o.qualityForExistingTarget(existingFile)
 			if err != nil {
 				return &OrganizationResult{
@@ -1499,7 +1595,7 @@ func (o *Organizer) organizeTVWithParsed(sourcePath, libraryPath string, tv nami
 				}, nil
 			}
 			if reason := qualityReplacementSkipReason(sourceQuality, existingQuality); reason != "" {
-				return &OrganizationResult{
+				return o.markDuplicate(&OrganizationResult{
 					Success:         false,
 					SourcePath:      sourcePath,
 					TargetPath:      existingFile,
@@ -1507,7 +1603,7 @@ func (o *Organizer) organizeTVWithParsed(sourcePath, libraryPath string, tv nami
 					SkipReason:      reason,
 					SourceQuality:   sourceQuality,
 					ExistingQuality: existingQuality,
-				}, nil
+				}), nil
 			}
 		}
 		replacedPaths = []string{existingFile}
