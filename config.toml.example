@@ -52,6 +52,13 @@ url = "http://localhost:7878"
 api_key = ""
 notify_on_import = true
 
+# Report each NZBduck download's outcome (imported, discarded as already in the
+# library, or kept) into that job's NZBduck history.
+[nzbduck]
+enabled = false
+url = "http://localhost:8080"
+api_key = ""
+
 # Drive placement: which drive receives new movies and new shows.
 # Existing shows always stay on their drive and are never split.
 # policy: "even_fill" (default, keeps drives at similar fill levels),

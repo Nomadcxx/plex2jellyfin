@@ -70,3 +70,11 @@ func TestSetSectionPlacementRejectsInvalid(t *testing.T) {
 		t.Fatal("expected validation error")
 	}
 }
+
+func TestNZBduckConfigRoundTrips(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.NZBduck = NZBduckConfig{Enabled: true, URL: "http://127.0.0.1:8080", APIKey: "key"}
+	if got := loadTOML(t, cfg.ToTOML()).NZBduck; got != cfg.NZBduck {
+		t.Fatalf("nzbduck section did not survive a save: %+v", got)
+	}
+}

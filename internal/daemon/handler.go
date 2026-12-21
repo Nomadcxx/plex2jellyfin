@@ -22,6 +22,7 @@ import (
 	"github.com/Nomadcxx/plex2jellyfin/internal/logging"
 	"github.com/Nomadcxx/plex2jellyfin/internal/naming"
 	"github.com/Nomadcxx/plex2jellyfin/internal/notify"
+	"github.com/Nomadcxx/plex2jellyfin/internal/nzbduck"
 	"github.com/Nomadcxx/plex2jellyfin/internal/organizer"
 	"github.com/Nomadcxx/plex2jellyfin/internal/sonarr"
 	syncsvc "github.com/Nomadcxx/plex2jellyfin/internal/sync"
@@ -58,6 +59,7 @@ type MediaHandler struct {
 	stats            *Stats
 	logger           *logging.Logger
 	sonarrClient     *sonarr.Client
+	nzbduck          *nzbduck.Client
 	db               *database.MediaDB
 	activityLogger   *activity.Logger
 	playbackLocks    *jellyfin.PlaybackLockManager
@@ -241,6 +243,9 @@ type MediaHandlerConfig struct {
 	// Placement holds the drive placement settings shared by every selector.
 	// nil means the defaults.
 	Placement *library.PlacementSource
+	// NZBduck, when set, hears what happened to each download so the reason
+	// shows in that job's NZBduck history.
+	NZBduck *nzbduck.Client
 }
 
 func NewMediaHandler(cfg MediaHandlerConfig) (*MediaHandler, error) {
@@ -424,6 +429,7 @@ func NewMediaHandler(cfg MediaHandlerConfig) (*MediaHandler, error) {
 		stats:             NewStats(),
 		logger:            cfg.Logger,
 		sonarrClient:      cfg.SonarrClient,
+		nzbduck:           cfg.NZBduck,
 		db:                cfg.Database,
 		activityLogger:    activityLogger,
 		playbackLocks:     cfg.PlaybackLocks,
@@ -1244,6 +1250,7 @@ func (h *MediaHandler) processFile(path string) {
 			h.logger.Error("handler", "Organization failed", err, logging.F("filename", filename))
 		}
 		h.stats.RecordError()
+		h.reportToNZBduck(path, nzbduck.Kept, err.Error())
 		h.logEntry(result, mediaType, parsedTitle, parsedYear, parseMethod, aiConfidence, duration, sonarrNotified, radarrNotified)
 		return
 	}
@@ -1269,6 +1276,7 @@ func (h *MediaHandler) processFile(path string) {
 		sonarrNotified, radarrNotified = h.sendNotificationsWithTracking(result, mediaType, parsedTitle, yearStr, parsedSeason, parsedEpisode)
 		h.cleanupSourceDir(path)
 		h.retryCache.Forget(path)
+		h.reportToNZBduck(path, nzbduck.Imported, "imported into the library")
 	} else if result.Skipped {
 		if result.Error != nil && IsRetryableResourceFailure(result.Error.Error()) {
 			var sourceSize int64
@@ -1280,7 +1288,11 @@ func (h *MediaHandler) processFile(path string) {
 			h.retryCache.Record(retryCacheKey(path), result.SkipReason)
 		}
 		h.logger.Info("handler", "Skipped", logging.F("filename", filename), logging.F("reason", result.SkipReason))
-		h.removeRedundantSources(result)
+		outcome := nzbduck.Kept
+		if h.removeRedundantSources(result) > 0 {
+			outcome = nzbduck.Discarded
+		}
+		h.reportToNZBduck(path, outcome, result.SkipReason)
 	} else {
 		errMsg := ""
 		if result.Error != nil {
@@ -1295,6 +1307,7 @@ func (h *MediaHandler) processFile(path string) {
 			h.logger.Error("handler", "Organization failed", result.Error, logging.F("filename", filename))
 		}
 		h.stats.RecordError()
+		h.reportToNZBduck(path, nzbduck.Kept, errMsg)
 	}
 
 	// Log activity entry after notifications
@@ -1474,14 +1487,20 @@ func (h *MediaHandler) processTVSeasonPackIfApplicable(path string, decisionID i
 			logging.F("unresolved", len(packResult.Unresolved)))
 		h.retryCache.Forget(path)
 		h.retryCache.Forget(releaseDir)
+		outcome, message := seasonPackReport(imported, removed, skipped-removed+len(packResult.Unresolved))
+		h.reportToNZBduck(releaseDir, outcome, message)
 	} else if result.Skipped {
 		h.logger.Info("handler", "Season pack requires review",
 			logging.F("dir", releaseDir),
 			logging.F("reason", result.SkipReason))
+		h.reportToNZBduck(releaseDir, nzbduck.Kept, result.SkipReason)
 	} else {
 		h.stats.RecordError()
 		if result.Error != nil && h.shouldLogError(path, result.Error.Error()) {
 			h.logger.Error("handler", "Season pack organization failed", result.Error, logging.F("dir", releaseDir))
+		}
+		if result.Error != nil {
+			h.reportToNZBduck(releaseDir, nzbduck.Kept, result.Error.Error())
 		}
 	}
 
@@ -1525,6 +1544,42 @@ func (h *MediaHandler) seasonPackOrganizationResult(path, releaseDir string, pac
 		BytesCopied: packResult.BytesCopied,
 		Error:       packResult.Error,
 	}
+}
+
+// seasonPackReport sums up a successful pack for NZBduck.
+func seasonPackReport(imported, removed, kept int) (nzbduck.Outcome, string) {
+	episodes := func(n int) string {
+		if n == 1 {
+			return "1 episode"
+		}
+		return fmt.Sprintf("%d episodes", n)
+	}
+	switch {
+	case kept > 0:
+		return nzbduck.Kept, fmt.Sprintf("kept %s for review; imported %d, discarded %d already in the library", episodes(kept), imported, removed)
+	case imported == 0:
+		return nzbduck.Discarded, fmt.Sprintf("all %s are already in the library", episodes(removed))
+	default:
+		return nzbduck.Imported, fmt.Sprintf("imported %s, discarded %d already in the library", episodes(imported), removed)
+	}
+}
+
+// reportToNZBduck tells NZBduck, when configured, what happened to the
+// download at path. It runs in the background so NZBduck never slows an
+// import; NZBduck ignores paths it did not publish.
+func (h *MediaHandler) reportToNZBduck(path string, outcome nzbduck.Outcome, message string) {
+	if h.nzbduck == nil {
+		return
+	}
+	h.shutdownWg.Add(1)
+	go func() {
+		defer h.shutdownWg.Done()
+		ctx, cancel := context.WithTimeout(h.ctx, 5*time.Second)
+		defer cancel()
+		if err := h.nzbduck.Report(ctx, path, outcome, message); err != nil {
+			h.logger.Warn("handler", "Could not report to NZBduck", logging.F("path", path), logging.F("error", err.Error()))
+		}
+	}()
 }
 
 // seasonPackEpisode returns the pack's outcome for one source file, or nil.

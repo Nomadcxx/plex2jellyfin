@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -21,6 +22,7 @@ import (
 	"github.com/Nomadcxx/plex2jellyfin/internal/logging"
 	"github.com/Nomadcxx/plex2jellyfin/internal/naming"
 	"github.com/Nomadcxx/plex2jellyfin/internal/notify"
+	"github.com/Nomadcxx/plex2jellyfin/internal/nzbduck"
 	"github.com/Nomadcxx/plex2jellyfin/internal/organizer"
 	"github.com/Nomadcxx/plex2jellyfin/internal/transfer"
 	"github.com/Nomadcxx/plex2jellyfin/internal/watcher"
@@ -2003,6 +2005,55 @@ func TestProcessFile_SeasonPackRemovesEpisodesAlreadyInLibrary(t *testing.T) {
 	assert.Equal(t, "skipped", rows[0].OrganizeOutcome, "the triggering file records its own episode outcome")
 	assert.Equal(t, organizer.SkipReasonIdenticalCopy, rows[0].OrganizeError)
 	assert.Equal(t, libraryCopy, rows[0].TargetPath)
+}
+
+func TestProcessFile_ReportsOutcomeToNZBduck(t *testing.T) {
+	reports := make(chan map[string]string, 8)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		reports <- body
+	}))
+	defer server.Close()
+
+	tmpLib := t.TempDir()
+	watchDir := t.TempDir()
+	single := filepath.Join(watchDir, "Supergirl.S03E05.1080p.BluRay.x264-GROUP", "Supergirl.S03E05.1080p.BluRay.x264-GROUP.mkv")
+	writeTestMedia(t, single, "episode five")
+	writeTestMedia(t, filepath.Join(tmpLib, "Supergirl", "Season 03", "Supergirl S03E05.mkv"), "episode five")
+	packDir := filepath.Join(watchDir, "Supergirl.S03.1080p.BluRay.x264-GROUP")
+	present := filepath.Join(packDir, "Supergirl.S03E01.1080p.BluRay.x264-GROUP.mkv")
+	writeTestMedia(t, present, "episode one")
+	writeTestMedia(t, filepath.Join(packDir, "Supergirl.S03E02.1080p.BluRay.x264-GROUP.mkv"), "episode two")
+	writeTestMedia(t, filepath.Join(tmpLib, "Supergirl", "Season 03", "Supergirl S03E01.mkv"), "episode one")
+
+	handler, err := NewMediaHandler(MediaHandlerConfig{
+		TVLibraries:  []string{tmpLib},
+		MovieLibs:    []string{tmpLib},
+		Watch:        config.WatchConfig{TV: []string{watchDir}},
+		DeleteSource: true,
+		Logger:       logging.Nop(),
+		NZBduck:      nzbduck.NewClient(server.URL, "key"),
+	})
+	require.NoError(t, err)
+
+	next := func() map[string]string {
+		select {
+		case got := <-reports:
+			return got
+		case <-time.After(5 * time.Second):
+			t.Fatal("no report reached NZBduck")
+			return nil
+		}
+	}
+	handler.processFile(single)
+	assert.Equal(t, map[string]string{"path": single, "outcome": "discarded", "message": organizer.SkipReasonIdenticalCopy, "source": "Plex2Jellyfin"}, next())
+
+	handler.processFile(present)
+	got := next()
+	assert.Equal(t, packDir, got["path"])
+	assert.Equal(t, "imported", got["outcome"])
+	assert.Equal(t, "imported 1 episode, discarded 1 already in the library", got["message"])
 }
 
 func TestProcessFile_SeasonPackKeptEpisodeIsNotReorganizedWhileUnchanged(t *testing.T) {

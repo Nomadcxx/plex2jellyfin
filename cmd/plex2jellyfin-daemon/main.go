@@ -27,6 +27,7 @@ import (
 	"github.com/Nomadcxx/plex2jellyfin/internal/library"
 	"github.com/Nomadcxx/plex2jellyfin/internal/logging"
 	"github.com/Nomadcxx/plex2jellyfin/internal/notify"
+	"github.com/Nomadcxx/plex2jellyfin/internal/nzbduck"
 	"github.com/Nomadcxx/plex2jellyfin/internal/paths"
 	"github.com/Nomadcxx/plex2jellyfin/internal/radarr"
 	"github.com/Nomadcxx/plex2jellyfin/internal/scanner"
@@ -333,6 +334,12 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 		SyncHour:       3,
 	})
 
+	var nzbduckClient *nzbduck.Client
+	if cfg.NZBduck.Enabled && cfg.NZBduck.URL != "" && cfg.NZBduck.APIKey != "" {
+		nzbduckClient = nzbduck.NewClient(cfg.NZBduck.URL, cfg.NZBduck.APIKey)
+		logger.Info("daemon", "NZBduck reporting enabled", logging.F("url", cfg.NZBduck.URL))
+	}
+
 	placementSrc := library.NewPlacementSource(library.PlacementFromConfig(cfg.Placement))
 	handler, err := daemon.NewMediaHandler(daemon.MediaHandlerConfig{
 		Placement:                    placementSrc,
@@ -368,6 +375,7 @@ func runDaemon(cmd *cobra.Command, args []string) error {
 			return err
 		},
 		SyncService: librarySync,
+		NZBduck:     nzbduckClient,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to create media handler: %w", err)

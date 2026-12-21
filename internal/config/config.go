@@ -34,6 +34,7 @@ type Config struct {
 	Options          OptionsConfig          `mapstructure:"options"`
 	Sonarr           SonarrConfig           `mapstructure:"sonarr"`
 	Radarr           RadarrConfig           `mapstructure:"radarr"`
+	NZBduck          NZBduckConfig          `mapstructure:"nzbduck"`
 	Jellyfin         JellyfinConfig         `mapstructure:"jellyfin"`
 	Jellystat        JellystatConfig        `mapstructure:"jellystat"`
 	TMDB             TMDBConfig             `mapstructure:"tmdb"`
@@ -242,6 +243,14 @@ type RadarrConfig struct {
 	URL            string `mapstructure:"url"`
 	APIKey         string `mapstructure:"api_key" secret:"true"`
 	NotifyOnImport bool   `mapstructure:"notify_on_import"`
+}
+
+// NZBduckConfig lets Plex2Jellyfin tell the NZBduck download client what it
+// did with each download, so the reason appears in NZBduck's history.
+type NZBduckConfig struct {
+	Enabled bool   `mapstructure:"enabled"`
+	URL     string `mapstructure:"url"`
+	APIKey  string `mapstructure:"api_key" secret:"true"`
 }
 
 // TMDBConfig holds optional credentials for TMDB direct lookups. Used
@@ -646,6 +655,17 @@ api_key = %s
 notify_on_import = %v
 
 # ============================================================================
+# NZBDUCK INTEGRATION
+# Optional: report what happened to each NZBduck download (imported,
+# discarded as already in the library, or kept) into NZBduck's job history
+# api_key is the API key shown in NZBduck's settings
+# ============================================================================
+[nzbduck]
+enabled = %v
+url = %s
+api_key = %s
+
+# ============================================================================
 # JELLYFIN INTEGRATION
 # Optional: Trigger library refresh and playback safety checks
 # Get API key from: Jellyfin -> Dashboard -> Expert -> API Keys
@@ -778,6 +798,9 @@ allowed_origins = %s
 		tomlQuote(c.Radarr.URL),
 		tomlQuote(c.Radarr.APIKey),
 		c.Radarr.NotifyOnImport,
+		c.NZBduck.Enabled,
+		tomlQuote(c.NZBduck.URL),
+		tomlQuote(c.NZBduck.APIKey),
 		c.Jellyfin.Enabled,
 		tomlQuote(c.Jellyfin.URL),
 		tomlQuote(c.Jellyfin.APIKey),
