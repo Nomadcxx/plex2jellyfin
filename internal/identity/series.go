@@ -74,8 +74,11 @@ func CompareSeries(a, b SeriesIdentity) SeriesDecision {
 	return SeriesDecision{Verdict: VerdictUncertain, Reasons: []string{"series title evidence does not match exactly"}}
 }
 
+// fillSeriesIdentity takes a missing title and year from Path, which is then
+// a show folder. A folder has no extension: trimming one would cut
+// "Mr. Robot (2015)" down to "Mr".
 func fillSeriesIdentity(id SeriesIdentity) SeriesIdentity {
-	base := strings.TrimSuffix(filepath.Base(filepath.Clean(id.Path)), filepath.Ext(id.Path))
+	base := filepath.Base(filepath.Clean(id.Path))
 	if strings.TrimSpace(id.Title) == "" {
 		id.Title = stripYear(base)
 		if id.Year == 0 {

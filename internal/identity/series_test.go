@@ -81,3 +81,22 @@ func TestCompareSeries_EpisodeYearNotSeriesYear(t *testing.T) {
 		t.Fatalf("Verdict = %s, want %s: %#v", got.Verdict, VerdictSame, got.Reasons)
 	}
 }
+
+// A folder is not a file: the dot in "Mr. Robot" does not start an extension.
+func TestCompareSeries_DottedFolderName(t *testing.T) {
+	got := CompareSeries(
+		SeriesIdentity{Title: "Mr. Robot", Path: "/downloads/Mr.Robot.S01E02.1080p.WEB.h264-GRP.mkv"},
+		SeriesIdentity{Path: "/tv/Mr. Robot (2015)"},
+	)
+	if got.Verdict != VerdictSame {
+		t.Fatalf("Verdict = %s, want %s: %v", got.Verdict, VerdictSame, got.Reasons)
+	}
+
+	got = CompareSeries(
+		SeriesIdentity{Title: "Mr. Robot", Year: 2016},
+		SeriesIdentity{Path: "/tv/Mr. Robot (2015)"},
+	)
+	if got.Verdict != VerdictDifferent {
+		t.Fatalf("Verdict = %s, want %s: %v", got.Verdict, VerdictDifferent, got.Reasons)
+	}
+}
