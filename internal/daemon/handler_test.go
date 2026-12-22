@@ -606,7 +606,7 @@ func findExistingShowDirForTest(t *testing.T, selector *library.Selector, librar
 	// and check the returned SelectionResult
 
 	// For testing, we use a minimal file size
-	selection, err := selector.SelectTVShowLibrary(showName, year, 100)
+	selection, err := selector.SelectTVShowLibrary("", showName, year, 100)
 	if err != nil {
 		// If no selection could be made, check if show exists by looking at library
 		entries, err := os.ReadDir(library)
@@ -2417,7 +2417,7 @@ func TestMultiLibraryTVCapacityErrorsAreRetryable(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(second, "Capacity Show"), 0o755))
 
 	selector := library.NewSelector([]string{first, second})
-	_, err := selector.SelectTVShowLibrary("Capacity Show", "", int64(^uint64(0)>>1))
+	_, err := selector.SelectTVShowLibrary("", "Capacity Show", "", int64(^uint64(0)>>1))
 	require.Error(t, err)
 	assert.True(t, IsFailureWorthBackoff(err.Error()), "the daemon must defer aggregate TV capacity failures")
 }
@@ -2438,7 +2438,7 @@ func TestUpdateDecisionOrganizePersistsCapacitySelectorDestination(t *testing.T)
 
 	destination := t.TempDir()
 	selector := library.NewSelector([]string{destination})
-	_, capacityErr := selector.SelectMovieLibrary("Full Movie", "", int64(^uint64(0)>>1))
+	_, capacityErr := selector.SelectMovieLibrary("", "Full Movie", "", int64(^uint64(0)>>1))
 	require.Error(t, capacityErr)
 
 	handler := &MediaHandler{db: db, logger: logging.Nop()}
@@ -2478,7 +2478,7 @@ func TestRecordRetryFailureUsesCapacityErrorDestination(t *testing.T) {
 	require.NoError(t, os.Mkdir(destination, 0o755))
 
 	selector := library.NewSelector([]string{destination})
-	_, failure := selector.SelectMovieLibrary("Full Movie", "", int64(^uint64(0)>>1))
+	_, failure := selector.SelectMovieLibrary("", "Full Movie", "", int64(^uint64(0)>>1))
 	require.Error(t, failure)
 
 	cache := NewNegativeCache()

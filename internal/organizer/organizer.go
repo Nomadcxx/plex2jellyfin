@@ -1176,7 +1176,7 @@ func (o *Organizer) organizeMovieWithParsed(sourcePath, libraryPath string, movi
 	sourceQuality := quality.Parse(filename)
 
 	cleanName := naming.NormalizeMediaName(movie.Title, movie.Year)
-	movieDir := o.movieDir(libraryPath, movie, cleanName)
+	movieDir := o.movieDir(libraryPath, sourcePath, movie, cleanName)
 	ext := filepath.Ext(sourcePath)
 	targetPath := filepath.Join(movieDir, cleanName+ext)
 
@@ -1403,7 +1403,7 @@ func (o *Organizer) organizeTVWithParsedAutoFinalized(sourcePath string, tv nami
 }
 
 func (o *Organizer) organizeTVWithParsedAuto(sourcePath string, tv naming.TVShowInfo, size int64) (*OrganizationResult, error) {
-	selection, err := o.selector.SelectTVShowLibrary(tv.Title, tv.Year, size)
+	selection, err := o.selector.SelectTVShowLibrary(sourcePath, tv.Title, tv.Year, size)
 	if err != nil {
 		return &OrganizationResult{
 			Success:    false,
@@ -1435,7 +1435,7 @@ func (o *Organizer) organizeTVWithParsedAtLibrary(sourcePath, libraryPath string
 	showDir := findExistingShowDir(libraryPath, tv.Title)
 	reusingExistingShowDir := showDir != ""
 	if showDir == "" {
-		showDir = o.newShowDir(libraryPath, tv)
+		showDir = o.newShowDir(libraryPath, sourcePath, tv)
 	}
 	seasonDir := findExistingSeasonDir(showDir, tv.Season)
 	if seasonDir == "" {
@@ -1445,11 +1445,12 @@ func (o *Organizer) organizeTVWithParsedAtLibrary(sourcePath, libraryPath string
 }
 
 // newShowDir names the folder for a show the library doesn't have yet: the
-// one Sonarr expects when it sits in this library, so Sonarr finds the
-// episodes instead of grabbing them again, otherwise one built from the title.
-func (o *Organizer) newShowDir(libraryPath string, tv naming.TVShowInfo) string {
+// one Sonarr expects for the episode at sourcePath when it sits in this
+// library, so Sonarr finds the episodes instead of grabbing them again,
+// otherwise one built from the title.
+func (o *Organizer) newShowDir(libraryPath, sourcePath string, tv naming.TVShowInfo) string {
 	if o.selector != nil {
-		if dir := o.selector.ExpectedShowDir(libraryPath, tv.Title, tv.Year); dir != "" {
+		if dir := o.selector.ExpectedShowDir(libraryPath, sourcePath, tv.Title, tv.Year); dir != "" {
 			return dir
 		}
 	}
@@ -1457,13 +1458,14 @@ func (o *Organizer) newShowDir(libraryPath string, tv naming.TVShowInfo) string 
 }
 
 // movieDir keeps a movie in its existing folder. A new one goes into the
-// folder Radarr expects when that sits in this library, so Radarr finds it.
-func (o *Organizer) movieDir(libraryPath string, movie naming.MovieInfo, cleanName string) string {
+// folder Radarr expects for the file at sourcePath when that sits in this
+// library, so Radarr finds it.
+func (o *Organizer) movieDir(libraryPath, sourcePath string, movie naming.MovieInfo, cleanName string) string {
 	dir := filepath.Join(libraryPath, cleanName)
 	if _, err := os.Stat(dir); !errors.Is(err, fs.ErrNotExist) || o.selector == nil {
 		return dir
 	}
-	if expected := o.selector.ExpectedMovieDir(libraryPath, movie.Title, movie.Year); expected != "" {
+	if expected := o.selector.ExpectedMovieDir(libraryPath, sourcePath, movie.Title, movie.Year); expected != "" {
 		return expected
 	}
 	return dir

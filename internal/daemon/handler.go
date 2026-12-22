@@ -3046,7 +3046,7 @@ func (h *MediaHandler) selectMovieLibrary(path, title, year string) (*library.Se
 	if selector == nil {
 		selector = library.NewSelectorWithConfig(library.SelectorConfig{Libraries: h.movieLibs, DB: h.db, Placement: h.placement})
 	}
-	return selector.SelectMovieLibrary(title, year, info.Size())
+	return selector.SelectMovieLibrary(path, title, year, info.Size())
 }
 
 // decisionFinalizer records a movie organize result on its parse decision,

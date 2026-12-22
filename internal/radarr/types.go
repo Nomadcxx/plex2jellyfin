@@ -207,3 +207,13 @@ type CommandResponse struct {
 	Trigger     string    `json:"trigger"`
 	StateChange string    `json:"stateChangeTime,omitempty"`
 }
+
+// HistoryRecord is one entry of Radarr's history.
+type HistoryRecord struct {
+	ID          int       `json:"id"`
+	MovieID     int       `json:"movieId"`
+	SourceTitle string    `json:"sourceTitle"`
+	Date        time.Time `json:"date"`
+	DownloadID  string    `json:"downloadId"`
+	EventType   string    `json:"eventType"`
+}

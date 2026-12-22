@@ -73,40 +73,46 @@ func NewSelectorWithConfig(cfg SelectorConfig) *Selector {
 	return s
 }
 
-// expectedFolder returns the folder Sonarr or Radarr expects for the title,
-// and the configured library it sits directly in, or "" when there is no
-// single such folder.
-func (s *Selector) expectedFolder(index *FolderIndex, title, year string) (folder, library string) {
+// expectedFolder returns the folder Sonarr or Radarr expects for the
+// download at source, and the configured library it sits directly in, or ""
+// when there is no single such folder. reason says why, for the decision log.
+func (s *Selector) expectedFolder(index *FolderIndex, source, title, year, what string) (folder, library, reason string) {
 	if index == nil {
-		return "", ""
+		return "", "", ""
 	}
-	f, ok := index.Find(title, year)
+	f, grabbed, ok := index.Find(source, title, year)
 	if !ok {
-		return "", ""
+		return "", "", ""
 	}
 	folder = filepath.Clean(f.Path)
+	reason = what + ": " + folder
+	if grabbed {
+		reason = what + " (grabbed release): " + folder
+	}
 	for _, lib := range s.libraries {
 		if filepath.Clean(lib) == filepath.Dir(folder) {
-			return folder, lib
+			return folder, lib, reason
 		}
 	}
-	return "", ""
+	return "", "", ""
 }
 
-// ExpectedShowDir returns the series folder Sonarr expects when it sits
-// directly in library, or "" so the caller names the folder itself.
-func (s *Selector) ExpectedShowDir(library, title, year string) string {
-	return s.expectedDirIn(s.shows, library, title, year)
+// ExpectedShowDir returns the series folder Sonarr expects for the download
+// at source when it sits directly in library, or "" so the caller names the
+// folder itself.
+func (s *Selector) ExpectedShowDir(library, source, title, year string) string {
+	return s.expectedDirIn(s.shows, library, source, title, year)
 }
 
-// ExpectedMovieDir returns the movie folder Radarr expects when it sits
-// directly in library, or "" so the caller names the folder itself.
-func (s *Selector) ExpectedMovieDir(library, title, year string) string {
-	return s.expectedDirIn(s.movies, library, title, year)
+// ExpectedMovieDir returns the movie folder Radarr expects for the download
+// at source when it sits directly in library, or "" so the caller names the
+// folder itself.
+func (s *Selector) ExpectedMovieDir(library, source, title, year string) string {
+	return s.expectedDirIn(s.movies, library, source, title, year)
 }
 
-func (s *Selector) expectedDirIn(index *FolderIndex, library, title, year string) string {
-	folder, lib := s.expectedFolder(index, title, year)
+func (s *Selector) expectedDirIn(index *FolderIndex, library, source, title, year string) string {
+	folder, lib, _ := s.expectedFolder(index, source, title, year, "")
 	if lib == "" || filepath.Clean(lib) != filepath.Clean(library) {
 		return ""
 	}
@@ -192,7 +198,8 @@ func (s *Selector) canonicalMovieSelection(title string, year int) (*SelectionRe
 	}, nil
 }
 
-func (s *Selector) SelectMovieLibrary(movieTitle string, year string, fileSize int64) (*SelectionResult, error) {
+// SelectMovieLibrary picks the library for the movie file at source.
+func (s *Selector) SelectMovieLibrary(source, movieTitle, year string, fileSize int64) (*SelectionResult, error) {
 	if len(s.libraries) == 0 {
 		return nil, fmt.Errorf("no libraries configured")
 	}
@@ -220,8 +227,8 @@ func (s *Selector) SelectMovieLibrary(movieTitle string, year string, fileSize i
 	}
 
 	// A new movie Radarr knows goes where Radarr will look for it.
-	if folder, lib := s.expectedFolder(s.movies, movieTitle, year); lib != "" {
-		return s.selectExpected(lib, fileSize, "Radarr movie folder: "+folder)
+	if _, lib, reason := s.expectedFolder(s.movies, source, movieTitle, year, "Radarr movie folder"); lib != "" {
+		return s.selectExpected(lib, fileSize, reason)
 	}
 
 	if len(s.libraries) == 1 {
@@ -333,7 +340,8 @@ func libraryContainingPath(path string, libraries []string) string {
 	return containingLibrary
 }
 
-func (s *Selector) SelectTVShowLibrary(showName string, year string, fileSize int64) (*SelectionResult, error) {
+// SelectTVShowLibrary picks the library for the episode file at source.
+func (s *Selector) SelectTVShowLibrary(source, showName, year string, fileSize int64) (*SelectionResult, error) {
 	if len(s.libraries) == 0 {
 		return nil, fmt.Errorf("no libraries configured")
 	}
@@ -351,8 +359,8 @@ func (s *Selector) SelectTVShowLibrary(showName string, year string, fileSize in
 	// STEP 2: If no matches, this is a new show. Sonarr creates no folder
 	// until its first import, so a show it knows goes where it will look.
 	if len(matches) == 0 {
-		if folder, lib := s.expectedFolder(s.shows, showName, year); lib != "" {
-			return s.selectExpected(lib, fileSize, "Sonarr series folder: "+folder)
+		if _, lib, reason := s.expectedFolder(s.shows, source, showName, year, "Sonarr series folder"); lib != "" {
+			return s.selectExpected(lib, fileSize, reason)
 		}
 		return s.selectForNewShow(showName, year, fileSize)
 	}
@@ -374,7 +382,7 @@ func (s *Selector) SelectTVShowLibrary(showName string, year string, fileSize in
 	}
 
 	// STEP 4: Multiple matches - need to pick canonical location
-	return s.resolveMultipleLocations(showName, year, fileSize, matches)
+	return s.resolveMultipleLocations(source, showName, year, fileSize, matches)
 }
 
 // selectSingleLibrary handles the case where only one library is available
@@ -403,7 +411,7 @@ func (s *Selector) hasSpace(lib string, fileSize int64) bool {
 }
 
 // resolveMultipleLocations chooses the best library when a show exists in multiple locations
-func (s *Selector) resolveMultipleLocations(showName, year string, fileSize int64, matches []ShowLocation) (*SelectionResult, error) {
+func (s *Selector) resolveMultipleLocations(source, showName, year string, fileSize int64, matches []ShowLocation) (*SelectionResult, error) {
 	// HOLDEN Phase 3: Check database first for authoritative path
 	if s.db != nil {
 		yearInt := 0
@@ -431,7 +439,7 @@ func (s *Selector) resolveMultipleLocations(showName, year string, fileSize int6
 
 	// 4a: Fallback to Sonarr if database didn't have answer
 	if s.shows != nil {
-		if series, ok := s.shows.Find(showName, year); ok {
+		if series, _, ok := s.shows.Find(source, showName, year); ok {
 			sonarrLibrary := libraryContainingPath(series.Path, s.libraries)
 			for _, m := range matches {
 				if sonarrLibrary == m.Library {

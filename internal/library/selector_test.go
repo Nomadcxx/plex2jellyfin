@@ -30,7 +30,7 @@ func TestSelectTVShowLibrary_PreferExistingShow(t *testing.T) {
 	selector := NewSelector([]string{storage1, storage2, storage3})
 
 	// Test: Selecting library for new Fallout episode should pick STORAGE2
-	result, err := selector.SelectTVShowLibrary("Fallout", "2024", 1024*1024*100) // 100MB file
+	result, err := selector.SelectTVShowLibrary("", "Fallout", "2024", 1024*1024*100) // 100MB file
 	if err != nil {
 		t.Fatalf("SelectTVShowLibrary failed: %v", err)
 	}
@@ -57,7 +57,7 @@ func TestSelectTVShowLibrary_NewShow(t *testing.T) {
 	selector := NewSelector([]string{storage1, storage2})
 
 	// Test: New show should go to library with most space
-	result, err := selector.SelectTVShowLibrary("Brand New Show", "2025", 1024*1024*100)
+	result, err := selector.SelectTVShowLibrary("", "Brand New Show", "2025", 1024*1024*100)
 	if err != nil {
 		t.Fatalf("SelectTVShowLibrary failed: %v", err)
 	}
@@ -82,7 +82,7 @@ func TestSelectTVShowLibraryReturnsErrorWhenRootCannotBeRead(t *testing.T) {
 	}
 
 	selector := NewSelector([]string{readableRoot, fileRoot})
-	selection, err := selector.SelectTVShowLibrary("New Show", "2025", 1)
+	selection, err := selector.SelectTVShowLibrary("", "New Show", "2025", 1)
 	if err == nil {
 		t.Fatalf("selected %q even though a configured TV root could not be read", selection.Library)
 	}
@@ -95,7 +95,7 @@ func TestSelectTVShowLibraryUsesReadableMatchWhenAnotherRootIsMissing(t *testing
 	requireDir(t, filepath.Join(readableRoot, "The Simpsons (1989)", "Season 38"))
 
 	selector := NewSelector([]string{missingRoot, readableRoot})
-	selection, err := selector.SelectTVShowLibrary("The Simpsons", "", 1)
+	selection, err := selector.SelectTVShowLibrary("", "The Simpsons", "", 1)
 	if err != nil {
 		t.Fatalf("SelectTVShowLibrary: %v", err)
 	}
@@ -138,7 +138,7 @@ func TestSelectTVShowLibraryUsesCanonicalSeriesFolderWhenNameDiffers(t *testing.
 				Libraries: []string{otherRoot, canonicalRoot},
 				DB:        db,
 			})
-			selection, err := selector.SelectTVShowLibrary("Lingo UK", "", 1)
+			selection, err := selector.SelectTVShowLibrary("", "Lingo UK", "", 1)
 			if err != nil {
 				t.Fatalf("SelectTVShowLibrary: %v", err)
 			}
@@ -171,7 +171,7 @@ func TestSelectTVShowLibraryBlocksWhenCanonicalRootIsMissing(t *testing.T) {
 		Libraries: []string{missingRoot, readableRoot},
 		DB:        db,
 	})
-	selection, err := selector.SelectTVShowLibrary("Stray Show", "2024", 1)
+	selection, err := selector.SelectTVShowLibrary("", "Stray Show", "2024", 1)
 	if err == nil {
 		t.Fatalf("selected %q while the canonical root was unreadable", selection.Library)
 	}
@@ -204,7 +204,7 @@ func TestSelectTVShowLibraryCanonicalPathMustBeWithinLibraryRoot(t *testing.T) {
 		Libraries: []string{prefixRoot, canonicalRoot},
 		DB:        db,
 	})
-	selection, err := selector.SelectTVShowLibrary("Boundary Show", "2022", 1)
+	selection, err := selector.SelectTVShowLibrary("", "Boundary Show", "2022", 1)
 	if err != nil {
 		t.Fatalf("SelectTVShowLibrary: %v", err)
 	}
@@ -230,7 +230,7 @@ func TestSelectTVShowLibrarySonarrPathMustBeWithinLibraryRoot(t *testing.T) {
 		Path:  filepath.Join(sonarrRoot, "Boundary Show (2022)"),
 	}), time.Hour)
 
-	selection, err := selector.SelectTVShowLibrary("Boundary Show", "2022", 1)
+	selection, err := selector.SelectTVShowLibrary("", "Boundary Show", "2022", 1)
 	if err != nil {
 		t.Fatalf("SelectTVShowLibrary: %v", err)
 	}
@@ -249,7 +249,7 @@ func TestGetAvailableSpaceDoesNotUseParentWhenPathIsMissing(t *testing.T) {
 func TestSelectMovieLibraryCapacityErrorCarriesDestination(t *testing.T) {
 	libraryRoot := t.TempDir()
 	selector := NewSelector([]string{libraryRoot})
-	_, err := selector.SelectMovieLibrary("New Film", "", int64(^uint64(0)>>1))
+	_, err := selector.SelectMovieLibrary("", "New Film", "", int64(^uint64(0)>>1))
 	if err == nil {
 		t.Fatal("expected insufficient-space error")
 	}
@@ -274,7 +274,7 @@ func TestSelectTVShowLibraryReturnsTypedCapacityErrorAcrossLibraries(t *testing.
 		requireDir(t, filepath.Join(second, "Capacity Show"))
 
 		selector := NewSelector([]string{first, second})
-		_, err := selector.SelectTVShowLibrary("Capacity Show", "", tooLarge)
+		_, err := selector.SelectTVShowLibrary("", "Capacity Show", "", tooLarge)
 		assertTVCapacityError(t, err, tooLarge)
 	})
 
@@ -286,7 +286,7 @@ func TestSelectTVShowLibraryReturnsTypedCapacityErrorAcrossLibraries(t *testing.
 		requireDir(t, second)
 
 		selector := NewSelector([]string{first, second})
-		_, err := selector.SelectTVShowLibrary("Capacity Show", "", tooLarge)
+		_, err := selector.SelectTVShowLibrary("", "Capacity Show", "", tooLarge)
 		assertTVCapacityError(t, err, tooLarge)
 	})
 }
@@ -375,7 +375,7 @@ func TestSelectMovieLibraryCanonicalPathMustBeWithinLibraryRoot(t *testing.T) {
 	}
 
 	selector := NewSelectorWithConfig(SelectorConfig{Libraries: []string{prefixRoot, canonicalRoot}, DB: db})
-	selection, err := selector.SelectMovieLibrary("Boundary Film", "2022", 1)
+	selection, err := selector.SelectMovieLibrary("", "Boundary Film", "2022", 1)
 	if err != nil {
 		t.Fatalf("SelectMovieLibrary: %v", err)
 	}
@@ -406,7 +406,7 @@ func TestSelectMovieLibraryFailsClosedWhenCanonicalRootIsNotConfigured(t *testin
 	}
 
 	selector := NewSelectorWithConfig(SelectorConfig{Libraries: []string{firstRoot, secondRoot}, DB: db})
-	_, err = selector.SelectMovieLibrary("Orphaned Canonical Film", "2022", 1)
+	_, err = selector.SelectMovieLibrary("", "Orphaned Canonical Film", "2022", 1)
 	if err == nil || !strings.Contains(err.Error(), "canonical path") || !strings.Contains(err.Error(), removedRoot) {
 		t.Fatalf("SelectMovieLibrary error = %v, want canonical-path error naming removed root %q", err, removedRoot)
 	}
@@ -457,7 +457,7 @@ func TestSelectMovieLibraryUsesLibraryRootWhenCanonicalPathIsEmpty(t *testing.T)
 			}
 
 			selector := NewSelectorWithConfig(SelectorConfig{Libraries: []string{otherRoot, canonicalRoot}, DB: db})
-			selection, err := selector.SelectMovieLibrary("Pathless Film", "2022", 1)
+			selection, err := selector.SelectMovieLibrary("", "Pathless Film", "2022", 1)
 			if tt.wantError != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantError) {
 					t.Fatalf("SelectMovieLibrary error = %v, want error containing %q", err, tt.wantError)
@@ -495,7 +495,7 @@ func TestSelectMovieLibraryDoesNotRerouteFullCanonicalMovie(t *testing.T) {
 	}
 
 	selector := NewSelectorWithConfig(SelectorConfig{Libraries: []string{otherRoot, canonicalRoot}, DB: db})
-	selection, err := selector.SelectMovieLibrary("Pinned Film", "2022", 1<<62)
+	selection, err := selector.SelectMovieLibrary("", "Pinned Film", "2022", 1<<62)
 	if err != nil {
 		t.Fatalf("SelectMovieLibrary: %v", err)
 	}
@@ -517,7 +517,7 @@ func TestSelectMovieLibraryFailsClosedOnDatabaseError(t *testing.T) {
 	}
 
 	selector := NewSelectorWithConfig(SelectorConfig{Libraries: []string{firstRoot, secondRoot}, DB: db})
-	_, err := selector.SelectMovieLibrary("Database Failure", "2022", 1)
+	_, err := selector.SelectMovieLibrary("", "Database Failure", "2022", 1)
 	if err == nil || !strings.Contains(err.Error(), "lookup canonical movie") {
 		t.Fatalf("SelectMovieLibrary error = %v, want canonical lookup error", err)
 	}
@@ -597,7 +597,7 @@ func policySelector(roots []string, drives map[string]Drive, p Placement) *Selec
 
 func TestSelectMovieLibraryNewMovieUsesEvenFill(t *testing.T) {
 	roots, drives := policyRoots(t, 80, 48, 60)
-	got, err := policySelector(roots, drives, Placement{Policy: PolicyEvenFill, HighWaterPercent: 92}).SelectMovieLibrary("New Film", "2024", GiB)
+	got, err := policySelector(roots, drives, Placement{Policy: PolicyEvenFill, HighWaterPercent: 92}).SelectMovieLibrary("", "New Film", "2024", GiB)
 	if err != nil || got.Library != roots[1] || !strings.HasPrefix(got.Reason, "even_fill:") {
 		t.Fatalf("got %+v %v", got, err)
 	}
@@ -607,7 +607,7 @@ func TestSelectMovieLibraryFranchiseWithinTolerance(t *testing.T) {
 	roots, drives := policyRoots(t, 48, 55)
 	requireDir(t, filepath.Join(roots[1], "The Conjuring (2013)"))
 	p := Placement{Policy: PolicyEvenFill, HighWaterPercent: 92, GroupFranchises: true}
-	got, err := policySelector(roots, drives, p).SelectMovieLibrary("The Conjuring", "2016", GiB)
+	got, err := policySelector(roots, drives, p).SelectMovieLibrary("", "The Conjuring", "2016", GiB)
 	if err != nil || got.Library != roots[1] || !strings.HasPrefix(got.Reason, "franchise:") {
 		t.Fatalf("got %+v %v", got, err)
 	}
@@ -617,7 +617,7 @@ func TestSelectMovieLibraryFranchiseOutsideToleranceFallsBack(t *testing.T) {
 	roots, drives := policyRoots(t, 48, 70)
 	requireDir(t, filepath.Join(roots[1], "The Conjuring (2013)"))
 	p := Placement{Policy: PolicyEvenFill, HighWaterPercent: 92, GroupFranchises: true}
-	got, err := policySelector(roots, drives, p).SelectMovieLibrary("The Conjuring", "2016", GiB)
+	got, err := policySelector(roots, drives, p).SelectMovieLibrary("", "The Conjuring", "2016", GiB)
 	if err != nil || got.Library != roots[0] || !strings.HasPrefix(got.Reason, "even_fill:") {
 		t.Fatalf("got %+v %v", got, err)
 	}
@@ -627,7 +627,7 @@ func TestSelectMovieLibraryFranchiseOverHighWaterIgnored(t *testing.T) {
 	roots, drives := policyRoots(t, 90, 95)
 	requireDir(t, filepath.Join(roots[1], "The Conjuring (2013)"))
 	p := Placement{Policy: PolicyEvenFill, HighWaterPercent: 92, GroupFranchises: true}
-	got, err := policySelector(roots, drives, p).SelectMovieLibrary("The Conjuring", "2016", GiB)
+	got, err := policySelector(roots, drives, p).SelectMovieLibrary("", "The Conjuring", "2016", GiB)
 	if err != nil || got.Library != roots[0] {
 		t.Fatalf("got %+v %v", got, err)
 	}
@@ -636,7 +636,7 @@ func TestSelectMovieLibraryFranchiseOverHighWaterIgnored(t *testing.T) {
 func TestSelectMovieLibraryFranchiseGroupingOff(t *testing.T) {
 	roots, drives := policyRoots(t, 48, 55)
 	requireDir(t, filepath.Join(roots[1], "The Conjuring (2013)"))
-	got, err := policySelector(roots, drives, Placement{Policy: PolicyEvenFill, HighWaterPercent: 92}).SelectMovieLibrary("The Conjuring", "2016", GiB)
+	got, err := policySelector(roots, drives, Placement{Policy: PolicyEvenFill, HighWaterPercent: 92}).SelectMovieLibrary("", "The Conjuring", "2016", GiB)
 	if err != nil || got.Library != roots[0] {
 		t.Fatalf("got %+v %v", got, err)
 	}
@@ -644,7 +644,7 @@ func TestSelectMovieLibraryFranchiseGroupingOff(t *testing.T) {
 
 func TestSelectTVShowLibraryNewShowUsesPolicy(t *testing.T) {
 	roots, drives := policyRoots(t, 80, 40)
-	got, err := policySelector(roots, drives, Placement{Policy: PolicyFillInOrder, HighWaterPercent: 92}).SelectTVShowLibrary("Brand New Show", "2025", GiB)
+	got, err := policySelector(roots, drives, Placement{Policy: PolicyFillInOrder, HighWaterPercent: 92}).SelectTVShowLibrary("", "Brand New Show", "2025", GiB)
 	if err != nil || got.Library != roots[0] || !strings.HasPrefix(got.Reason, "fill_in_order:") || got.Available != drives[roots[0]].Free {
 		t.Fatalf("got %+v %v", got, err)
 	}
@@ -654,7 +654,7 @@ func TestSelectTVShowLibraryExistingShowIgnoresHighWater(t *testing.T) {
 	roots, drives := policyRoots(t, 95, 10)
 	requireDir(t, filepath.Join(roots[0], "Long Runner"))
 	for _, policy := range []Policy{PolicyEvenFill, PolicyMostFree, PolicyFillInOrder} {
-		got, err := policySelector(roots, drives, Placement{Policy: policy, HighWaterPercent: 92}).SelectTVShowLibrary("Long Runner", "", GiB)
+		got, err := policySelector(roots, drives, Placement{Policy: policy, HighWaterPercent: 92}).SelectTVShowLibrary("", "Long Runner", "", GiB)
 		if err != nil || got.Library != roots[0] {
 			t.Fatalf("%s: existing show moved off its drive: %+v %v", policy, got, err)
 		}
@@ -666,18 +666,18 @@ func TestSelectorSkipsUnmountedRootUnderEveryPolicy(t *testing.T) {
 		roots, drives := policyRoots(t, 10, 60, 70)
 		delete(drives, roots[0]) // emptiest root is unmounted
 		sel := policySelector(roots, drives, Placement{Policy: policy, HighWaterPercent: 92})
-		movie, err := sel.SelectMovieLibrary("New Film", "2024", GiB)
+		movie, err := sel.SelectMovieLibrary("", "New Film", "2024", GiB)
 		if err != nil || movie.Library == roots[0] {
 			t.Fatalf("%s movie: %+v %v", policy, movie, err)
 		}
-		show, err := sel.SelectTVShowLibrary("Brand New Show", "2025", GiB)
+		show, err := sel.SelectTVShowLibrary("", "Brand New Show", "2025", GiB)
 		if err != nil || show.Library == roots[0] {
 			t.Fatalf("%s show: %+v %v", policy, show, err)
 		}
 
 		// Two roots, both unmounted: the error names each one.
 		delete(drives, roots[1])
-		_, err = policySelector(roots[:2], drives, Placement{Policy: policy, HighWaterPercent: 92}).SelectMovieLibrary("New Film", "2024", GiB)
+		_, err = policySelector(roots[:2], drives, Placement{Policy: policy, HighWaterPercent: 92}).SelectMovieLibrary("", "New Film", "2024", GiB)
 		var ise *InsufficientSpaceError
 		if !errors.As(err, &ise) || !strings.Contains(ise.Context, roots[0]+": unavailable") || !strings.Contains(ise.Context, roots[1]+": unavailable") {
 			t.Fatalf("%s: err = %v", policy, err)
@@ -714,19 +714,19 @@ func expectedRoots(t *testing.T) ([]string, map[string]Drive, Placement) {
 func TestSelectTVShowLibraryPlacesNewShowWhereSonarrExpects(t *testing.T) {
 	roots, drives, p := expectedRoots(t)
 	selector := policySelector(roots, drives, p)
-	if got, err := selector.SelectTVShowLibrary("Silo", "", MiB); err != nil || got.Library != roots[0] {
+	if got, err := selector.SelectTVShowLibrary("", "Silo", "", MiB); err != nil || got.Library != roots[0] {
 		t.Fatalf("without Sonarr the policy should pick %s: %+v %v", roots[0], got, err)
 	}
 
 	selector.shows = NewFolderIndex(staticFolders(ArrFolder{Title: "Silo", Year: 2023, Path: filepath.Join(roots[1], "Silo (2023)")}), time.Hour)
-	got, err := selector.SelectTVShowLibrary("Silo", "", MiB)
+	got, err := selector.SelectTVShowLibrary("", "Silo", "", MiB)
 	if err != nil || got.Library != roots[1] || !strings.HasPrefix(got.Reason, "Sonarr series folder:") {
 		t.Fatalf("got %+v %v, want Sonarr's library %s", got, err, roots[1])
 	}
-	if dir := selector.ExpectedShowDir(roots[1], "Silo", ""); dir != filepath.Join(roots[1], "Silo (2023)") {
+	if dir := selector.ExpectedShowDir(roots[1], "", "Silo", ""); dir != filepath.Join(roots[1], "Silo (2023)") {
 		t.Fatalf("ExpectedShowDir = %q", dir)
 	}
-	if dir := selector.ExpectedShowDir(roots[0], "Silo", ""); dir != "" {
+	if dir := selector.ExpectedShowDir(roots[0], "", "Silo", ""); dir != "" {
 		t.Fatalf("ExpectedShowDir for another library = %q, want none", dir)
 	}
 }
@@ -739,11 +739,11 @@ func TestSelectTVShowLibraryIgnoresSonarrFolderOutsideTheLibraries(t *testing.T)
 		ArrFolder{Title: "Elsewhere", Year: 2020, Path: filepath.Join(t.TempDir(), "Elsewhere (2020)")},
 	), time.Hour)
 	for _, title := range []string{"Nested", "Elsewhere"} {
-		got, err := selector.SelectTVShowLibrary(title, "", MiB)
+		got, err := selector.SelectTVShowLibrary("", title, "", MiB)
 		if err != nil || got.Library != roots[0] || strings.HasPrefix(got.Reason, "Sonarr") {
 			t.Fatalf("%s: got %+v %v, want the policy's %s", title, got, err, roots[0])
 		}
-		if dir := selector.ExpectedShowDir(roots[1], title, ""); dir != "" {
+		if dir := selector.ExpectedShowDir(roots[1], "", title, ""); dir != "" {
 			t.Fatalf("%s: ExpectedShowDir = %q, want none", title, dir)
 		}
 	}
@@ -754,7 +754,7 @@ func TestSelectTVShowLibraryHoldsWhenSonarrLibraryIsFull(t *testing.T) {
 	drives[roots[1]] = Drive{Total: 1000 * GiB, Free: MiB}
 	selector := policySelector(roots, drives, p)
 	selector.shows = NewFolderIndex(staticFolders(ArrFolder{Title: "Silo", Year: 2023, Path: filepath.Join(roots[1], "Silo (2023)")}), time.Hour)
-	_, err := selector.SelectTVShowLibrary("Silo", "", GiB)
+	_, err := selector.SelectTVShowLibrary("", "Silo", "", GiB)
 	var full *InsufficientSpaceError
 	if !errors.As(err, &full) || full.DestinationPath() != roots[1] {
 		t.Fatalf("got %v, want insufficient space in Sonarr's library %s", err, roots[1])
@@ -765,14 +765,35 @@ func TestSelectMovieLibraryPlacesNewMovieWhereRadarrExpects(t *testing.T) {
 	roots, drives, p := expectedRoots(t)
 	selector := policySelector(roots, drives, p)
 	selector.movies = NewFolderIndex(staticFolders(ArrFolder{Title: "New Film", Year: 2024, Path: filepath.Join(roots[1], "New Film (2024) {tmdb-1}")}), time.Hour)
-	got, err := selector.SelectMovieLibrary("New Film", "2024", MiB)
+	got, err := selector.SelectMovieLibrary("", "New Film", "2024", MiB)
 	if err != nil || got.Library != roots[1] || !strings.HasPrefix(got.Reason, "Radarr movie folder:") {
 		t.Fatalf("got %+v %v, want Radarr's library %s", got, err, roots[1])
 	}
-	if dir := selector.ExpectedMovieDir(roots[1], "New Film", "2024"); dir != filepath.Join(roots[1], "New Film (2024) {tmdb-1}") {
+	if dir := selector.ExpectedMovieDir(roots[1], "", "New Film", "2024"); dir != filepath.Join(roots[1], "New Film (2024) {tmdb-1}") {
 		t.Fatalf("ExpectedMovieDir = %q", dir)
 	}
-	if got, err := selector.SelectMovieLibrary("Other Film", "2024", MiB); err != nil || got.Library != roots[0] {
+	if got, err := selector.SelectMovieLibrary("", "Other Film", "2024", MiB); err != nil || got.Library != roots[0] {
 		t.Fatalf("a movie Radarr doesn't know follows the policy: %+v %v", got, err)
+	}
+}
+
+func TestSelectMovieLibraryPlacesAGrabbedReleaseWhereRadarrExpects(t *testing.T) {
+	roots, drives, p := expectedRoots(t)
+	selector := policySelector(roots, drives, p)
+	folder := filepath.Join(roots[1], "Amélie (2001) {tmdb-194}")
+	const release = "Le.Fabuleux.Destin.d.Amelie.Poulain.2001.1080p.BluRay.x264-GRP"
+	selector.movies = NewFolderIndex(staticFolders(ArrFolder{Title: "Amélie", Year: 2001, Path: folder, Releases: []string{release}}), time.Hour)
+	source := filepath.Join(t.TempDir(), release, "amelie.mkv")
+
+	got, err := selector.SelectMovieLibrary(source, "Le Fabuleux Destin d Amelie Poulain", "2001", MiB)
+	if err != nil || got.Library != roots[1] || got.Reason != "Radarr movie folder (grabbed release): "+folder {
+		t.Fatalf("got %+v %v, want Radarr's library %s", got, err, roots[1])
+	}
+	if dir := selector.ExpectedMovieDir(roots[1], source, "Le Fabuleux Destin d Amelie Poulain", "2001"); dir != folder {
+		t.Fatalf("ExpectedMovieDir = %q", dir)
+	}
+	other := filepath.Join(t.TempDir(), "Other.Film.2001.720p-GRP", "other.mkv")
+	if got, err := selector.SelectMovieLibrary(other, "Other Film", "2001", MiB); err != nil || got.Library != roots[0] {
+		t.Fatalf("a release Radarr didn't grab follows the policy: %+v %v", got, err)
 	}
 }
