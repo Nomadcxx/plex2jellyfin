@@ -36,7 +36,14 @@ func TestWebhookInvalidPayload(t *testing.T) {
 	}
 }
 
+// The Jellyfin webhook plugin sends PlaybackStop; the companion plugin sends PlaybackStopped.
 func TestWebhookPlaybackStartAndStop(t *testing.T) {
+	for _, stopEvent := range []string{jellyfin.EventPlaybackStop, jellyfin.EventPlaybackStopped} {
+		t.Run(stopEvent, func(t *testing.T) { testWebhookPlaybackStartAndStop(t, stopEvent) })
+	}
+}
+
+func testWebhookPlaybackStartAndStop(t *testing.T, stopEvent string) {
 	s := &Server{
 		cfg: &config.Config{
 			Jellyfin: config.JellyfinConfig{WebhookSecret: "test-secret"},
@@ -62,7 +69,7 @@ func TestWebhookPlaybackStartAndStop(t *testing.T) {
 
 	// Add deferred op for same path; stop should clear lock + drain deferred ops for path.
 	s.deferredQueue.Add(path, jellyfin.DeferredOp{Type: "organize_movie", SourcePath: path})
-	stopPayload := []byte(`{"NotificationType":"PlaybackStop","ItemPath":"` + path + `"}`)
+	stopPayload := []byte(`{"NotificationType":"` + stopEvent + `","ItemPath":"` + path + `"}`)
 	stopReq := httptest.NewRequest(http.MethodPost, "/api/v1/webhooks/jellyfin", bytes.NewReader(stopPayload))
 	stopReq.Header.Set("X-Plex2Jellyfin-Webhook-Secret", "test-secret")
 	stopW := httptest.NewRecorder()

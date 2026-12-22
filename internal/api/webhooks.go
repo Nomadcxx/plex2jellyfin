@@ -31,7 +31,7 @@ func (s *Server) HandleJellyfinWebhook(w http.ResponseWriter, r *http.Request) {
 	switch event.NotificationType {
 	case jellyfin.EventPlaybackStart:
 		s.handlePlaybackStart(event)
-	case jellyfin.EventPlaybackStop:
+	case jellyfin.EventPlaybackStop, jellyfin.EventPlaybackStopped:
 		s.handlePlaybackStop(event)
 	case jellyfin.EventItemAdded:
 		s.handleItemAdded(event)
