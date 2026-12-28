@@ -168,6 +168,29 @@ func TestNegativeCacheDoesNotByteGateOtherResourceFailures(t *testing.T) {
 	}
 }
 
+// A drive the kernel remounted read-only refuses every pass, so the file waits
+// longer each time instead of failing again on every scan.
+func TestNegativeCacheBacksOffReadOnlyDestination(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "Show.S01E01.mkv")
+	if err := os.WriteFile(path, []byte("episode"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	errMsg := "unable to create directories: mkdir /library/Show: read-only file system"
+	if !IsFailureWorthBackoff(errMsg) {
+		t.Fatal("read-only destination is retried on every scan")
+	}
+	cache := NewNegativeCache()
+	var last time.Duration
+	for range 2 {
+		cache.RecordResourceFailure(path, "", 0, errMsg)
+		deferred, wait, _ := cache.IsDeferred(path)
+		if !deferred || wait <= last || wait > 6*time.Hour {
+			t.Fatalf("deferred=%v wait=%v after %v", deferred, wait, last)
+		}
+		last = wait
+	}
+}
+
 func TestNegativeCacheModifiedFileRetriesImmediately(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "Show.S01E01.mkv")
 	if err := os.WriteFile(path, []byte("old"), 0o644); err != nil {

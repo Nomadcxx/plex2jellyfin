@@ -336,7 +336,8 @@ func IsDeterministicUnparseable(errMsg string) bool {
 	return false
 }
 
-// IsRetryableResourceFailure identifies transient low-space errors. When the
+// IsRetryableResourceFailure identifies low-space errors and drives that went
+// read-only, which no change to the source file can fix. When the
 // destination is known, capacity checks release the retry without waiting for
 // the source file to change.
 func IsRetryableResourceFailure(errMsg string) bool {
@@ -346,6 +347,7 @@ func IsRetryableResourceFailure(errMsg string) bool {
 		"free space is unavailable",
 		"not enough space",
 		"no space left on device",
+		"read-only file system",
 	} {
 		if strings.Contains(msg, pattern) {
 			return true
